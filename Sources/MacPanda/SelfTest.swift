@@ -1,0 +1,349 @@
+import AppKit
+
+/// `MacPanda --selftest <dir>` — exercises the whole pipeline headlessly (no Screen Recording,
+/// no hotkeys, windows kept off-screen) and writes rendered UI snapshots, exports and a report.
+@MainActor
+enum SelfTest {
+    static var isRunning = false
+    private static var lines: [String] = []
+    private static var failures = 0
+    private static var outDir = URL(fileURLWithPath: "/tmp/macpanda-selftest")
+
+    static func requested() -> URL? {
+        let args = CommandLine.arguments
+        guard let i = args.firstIndex(of: "--selftest") else { return nil }
+        return URL(fileURLWithPath: i + 1 < args.count ? args[i + 1] : "/tmp/macpanda-selftest", isDirectory: true)
+    }
+
+    private static func log(_ s: String) { lines.append(s); print(s) }
+
+    private static func check(_ ok: Bool, _ name: String, _ detail: String = "") {
+        if !ok { failures += 1 }
+        log("\(ok ? "PASS" : "FAIL")  \(name)\(detail.isEmpty ? "" : "  — \(detail)")")
+    }
+
+    private static func mem(_ label: String) -> Double {
+        Memory.relieve()
+        let m = Memory.footprintMB()
+        log(String(format: "MEM   %-38@ %6.1f MB", label as NSString, m))
+        return m
+    }
+
+    private static func write(_ img: CGImage, _ name: String) {
+        try? Output.write(img, scale: 2, to: outDir.appendingPathComponent(name))
+    }
+
+    private static func snapshot(_ content: NSView) -> CGImage? {
+        let view = content.superview ?? content   // theme frame: includes window background & titlebar
+        view.layoutSubtreeIfNeeded()
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        return rep.cgImage
+    }
+
+    private static func pump(_ seconds: Double = 0.05) {
+        RunLoop.main.run(until: Date().addingTimeInterval(seconds))
+    }
+
+    static func run(outputDirectory: URL) {
+        isRunning = true
+        outDir = outputDirectory
+        try? FileManager.default.removeItem(at: outDir)
+        try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        log("MacPanda \(Config.version) self-test — \(Date())")
+        let m0 = mem("baseline (launched, idle)")
+
+        // 1. A synthetic "screen" with known colors and text.
+        let base = syntheticScreen(width: 2880, height: 1800)
+        write(base, "00-synthetic-screen.png")
+        let probe = ImageUtil.color(at: CGPoint(x: 100, y: 1700), in: base).map(ImageUtil.hex) ?? "nil"
+        check(probe == "#FF3B30", "color picker reads exact pixel", probe)
+
+        // 2. detachedCrop really copies
+        let crop = ImageUtil.detachedCrop(base, to: CGRect(x: 200, y: 200, width: 1600, height: 1000))
+        check(crop?.width == 1600 && crop?.height == 1000, "detached crop size", "\(crop?.width ?? 0)×\(crop?.height ?? 0)")
+
+        // 3. Capture overlay (off-screen render, simulated drag)
+        overlayTest(base)
+
+        // 4. Editor with every tool
+        guard let crop else { return finish() }
+        guard let editor = EditorController.show(image: crop, scale: 2, on: NSScreen.main) else { return finish() }
+        pump(0.2)
+        let m1 = mem("editor open (1600×1000 @2x)")
+        if let hold = ProcessInfo.processInfo.environment["CLIPSHOT_SELFTEST_HOLD"], let secs = Double(hold) {
+            log("HOLD  pid \(ProcessInfo.processInfo.processIdentifier) for \(secs)s"); pump(secs)
+        }
+        let canvas = editor.canvas
+        canvas.annotations = sampleAnnotations(canvas)
+        pump(0.1)
+        if let content = editor.window?.contentView, let ui = snapshot(content) { write(ui, "10-editor-ui.png") }
+        check(canvas.annotations.count == Tool.allCases.count - 3 + 4, "all drawable tools placed", "\(canvas.annotations.count) annotations")
+
+        guard let flat = canvas.renderFinal() else { check(false, "export"); return finish() }
+        write(flat, "11-export.png")
+        check(flat.width == crop.width && flat.height == crop.height, "export keeps full resolution", "\(flat.width)×\(flat.height)")
+
+        canvas.backdrop = .ocean
+        pump(0.1)
+        if let content = editor.window?.contentView, let ui = snapshot(content) { write(ui, "12-editor-backdrop-ui.png") }
+        if let withBg = canvas.renderFinal() {
+            write(withBg, "13-export-backdrop.png")
+            check(withBg.width > flat.width, "backdrop adds padding", "\(withBg.width)×\(withBg.height)")
+        }
+        canvas.backdrop = .none
+
+        // Crop + undo/redo
+        canvas.tool = .crop
+        canvas.setCropForTesting(CGRect(x: 100, y: 100, width: 800, height: 500))
+        canvas.applyCrop()
+        check(canvas.base.width == 800 && canvas.base.height == 500, "crop", "\(canvas.base.width)×\(canvas.base.height)")
+        canvas.undo(nil)
+        check(canvas.base.width == 1600, "undo crop", "\(canvas.base.width)×\(canvas.base.height)")
+        canvas.redo(nil)
+        check(canvas.base.width == 800, "redo crop", "\(canvas.base.width)×\(canvas.base.height)")
+        if let c = canvas.renderFinal() { write(c, "14-export-cropped.png") }
+        canvas.undo(nil)
+
+        // Save PNG / JPEG
+        for f in ImageFormat.allCases {
+            let url = outDir.appendingPathComponent("15-save.\(f.ext)")
+            do {
+                try Output.write(flat, scale: 2, to: url)
+                let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
+                check(size > 1000, "save \(f.rawValue.uppercased())", "\(size / 1024) KB")
+            } catch { check(false, "save \(f.rawValue)", error.localizedDescription) }
+        }
+
+        // Shortcuts
+        check(Action.area.defaultShortcut?.display == "⇧⌘3", "default area shortcut ⌘⇧3", Action.area.defaultShortcut?.display ?? "")
+        check(Action.text.defaultShortcut?.display == "⇧⌘2", "default OCR shortcut ⌘⇧2", "")
+        check(Action.colorPicker.defaultShortcut?.display == "⇧⌘1", "default color shortcut ⌘⇧1", "")
+        check(Action.fullscreen.defaultShortcut?.display == "⇧⌘4", "default full-screen shortcut ⌘⇧4", "")
+
+        // 5. Dashboard, every page
+        for p in Dashboard.Page.allCases {
+            Dashboard.show(p)
+            pump(0.25)
+            if let v = Dashboard.windowForTesting?.contentView, let img = snapshot(v) { write(img, "2\(p.rawValue)-dashboard.png") }
+        }
+        Dashboard.close()
+
+        Task { @MainActor in
+            // 6. OCR
+            let r = await OCR.recognize(base)
+            check(r.text.contains("MacPanda") && r.text.contains("12345"), "OCR reads text (\(r.engine))",
+                  r.text.replacingOccurrences(of: "\n", with: " | ").prefix(70).description)
+            // 7. File Tools
+            await fileToolsTests()
+            editor.window?.close()
+            pump(0.3)
+            let m2 = mem("after closing editor + dashboard")
+            log(String(format: "MEM   editor cost %.1f MB, retained after close %.1f MB", m1 - m0, m2 - m0))
+            finish()
+        }
+    }
+
+    // MARK: File Tools
+
+    private static func fileToolsTests() async {
+        let fm = FileManager.default
+        let dir = outDir.appendingPathComponent("files")
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        Prefs.fileOutputFolder = nil
+
+        // CSV with a header, quoted commas and quoted newlines (the hard case for splitters)
+        let csv = dir.appendingPathComponent("sales.csv")
+        var body = "id,name,note\n"
+        for i in 1...20_000 { body += "\(i),\"Customer \(i)\",\"line one\nline two, with comma\"\n" }
+        try? body.write(to: csv, atomically: true, encoding: .utf8)
+        let csvSize = Double(body.utf8.count)
+
+        func panel(_ urls: [URL]) -> FileToolsPanel { FileToolsPanel.testPanel(urls) }
+
+        let p1 = panel([csv])
+        check(p1.offeredActionIDs.contains("csvsplit"), "CSV offers Split CSV", p1.offeredActionIDs.joined(separator: ","))
+        var o = JobOptions()
+        o.sizeMB = (csvSize / 1_048_576) / 4.2      // ~5 parts
+        o.splitByRows = false
+        let (ok1, _, parts) = await p1.runForTesting("csvsplit", options: o)
+        let rows = parts.reduce(0) { acc, u in acc + ((try? String(contentsOf: u, encoding: .utf8))?.components(separatedBy: "\nline two").count ?? 1) - 1 }
+        let headersOK = parts.allSatisfy { ((try? String(contentsOf: $0, encoding: .utf8)) ?? "").hasPrefix("id,name,note\n") }
+        check(ok1 && parts.count >= 4 && rows == 20_000 && headersOK, "split CSV by size (quoted newlines intact)",
+              "\(parts.count) parts, \(rows) records, headers \(headersOK ? "in every part" : "MISSING")")
+        o.splitByRows = true
+        o.rows = 7_000
+        let (ok2, _, parts2) = await p1.runForTesting("csvsplit", options: o)
+        check(ok2 && parts2.count == 3, "split CSV by rows", "\(parts2.count) parts of ≤7000 rows")
+
+        let p2 = panel(Array(parts2))
+        let (ok3, _, merged) = await p2.runForTesting("csvmerge", options: JobOptions())
+        let mergedText = merged.first.flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
+        check(ok3 && mergedText == body, "merge CSVs restores the original byte-for-byte", "\(mergedText.utf8.count) bytes")
+
+        // Any-file split + join round trip
+        var o2 = JobOptions()
+        o2.sizeMB = 0.25
+        let (ok4, _, chunks) = await panel([csv]).runForTesting("chunks", options: o2)
+        let pj = panel([chunks.first ?? csv])
+        let (ok6, _, joinedOut) = await pj.runForTesting("join", options: JobOptions())
+        let same = joinedOut.first.map { fm.contentsEqual(atPath: $0.path, andPath: csv.path) } ?? false
+        check(ok4 && chunks.count >= 4 && ok6 && same, "split into parts + join = identical file", "\(chunks.count) parts")
+
+        // ZIP: compress, split into independent ZIPs, volumes, extract
+        let folder = dir.appendingPathComponent("photos")
+        try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        for i in 1...6 {   // incompressible files so sizes are predictable
+            var bytes = [UInt8](repeating: 0, count: 300_000)
+            for j in 0..<bytes.count { bytes[j] = UInt8.random(in: 0...255) }
+            fm.createFile(atPath: folder.appendingPathComponent("img\(i).bin").path, contents: Data(bytes))
+        }
+        var oz = JobOptions(); oz.sizeMB = 1
+        let (ok7, note7, zparts) = await panel([folder]).runForTesting("zipparts", options: oz)
+        let allUnder = zparts.allSatisfy { (try? fm.attributesOfItem(atPath: $0.path)[.size] as? Int).map { $0 <= 1_100_000 } ?? false }
+        check(ok7 && zparts.count == 2 && allUnder, "split folder into ZIPs ≤ 1 MB (each opens alone)", "\(zparts.count) zips · \(note7)")
+        let (ok8, _, vols) = await panel([folder]).runForTesting("zipvolumes", options: oz)
+        check(ok8 && vols.count >= 2, "split into ZIP volumes", vols.map(\.lastPathComponent).joined(separator: " "))
+        let (ok9, _, zipped) = await panel([folder]).runForTesting("zip", options: JobOptions())
+        let (ok10, _, extracted) = await panel(zipped).runForTesting("extract", options: JobOptions())
+        let count = extracted.first.flatMap { try? fm.contentsOfDirectory(atPath: $0.path).count } ?? 0
+        check(ok9 && ok10 && count == 6, "compress → extract round trip", "\(count) files back")
+
+        // PDF: images → PDF → split → merge → PNG
+        let img1 = outDir.appendingPathComponent("11-export.png")
+        let img2 = outDir.appendingPathComponent("13-export-backdrop.png")
+        let img3 = outDir.appendingPathComponent("14-export-cropped.png")
+        let (ok11, _, pdf) = await panel([img1, img2, img3]).runForTesting("img2pdf", options: JobOptions())
+        var op = JobOptions(); op.pages = 1
+        let (ok12, _, pages) = await panel(pdf).runForTesting("pdfsplit", options: op)
+        let (ok13, _, mergedPDF) = await panel(pages).runForTesting("pdfmerge", options: JobOptions())
+        let (ok14, _, pngs) = await panel(mergedPDF).runForTesting("pdf2png", options: JobOptions())
+        check(ok11 && ok12 && ok13 && ok14 && pages.count == 3 && pngs.count == 3, "images→PDF→split→merge→PNG",
+              "\(pages.count) pages, \(pngs.count) PNGs")
+
+        // Images
+        let (ok15, _, heic) = await panel([img1]).runForTesting("heic", options: JobOptions())
+        var oi = JobOptions(); oi.maxImage = 400
+        let (ok16, _, small) = await panel([img1]).runForTesting("resize", options: oi)
+        let smallW = small.first.flatMap { CGImageSourceCreateWithURL($0 as CFURL, nil) }
+            .flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any] }?[kCGImagePropertyPixelWidth] as? Int ?? 0
+        check(ok15 && !heic.isEmpty && ok16 && smallW == 400, "image → HEIC, resize to 400 px", "width \(smallW)")
+
+        // Media: make a real 3-second video with a tone, then convert it
+        if let ff = FFmpeg.path {
+            let video = dir.appendingPathComponent("clip.mp4")
+            _ = try? await Proc.run(ff, ["-y", "-f", "lavfi", "-i", "testsrc=size=640x360:rate=24", "-f", "lavfi", "-i", "sine=frequency=440",
+                                         "-t", "3", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest", video.path])
+            for id in ["mp3", "m4a", "wav", "gif", "hevc"] {
+                let t = Date()
+                let (ok, msg, out) = await panel([video]).runForTesting(id, options: JobOptions())
+                let kb = out.first.flatMap { try? fm.attributesOfItem(atPath: $0.path)[.size] as? Int }.map { $0 / 1024 } ?? 0
+                check(ok && kb > 0, "video → \(id.uppercased())", ok ? "\(kb) KB in \(String(format: "%.1f", Date().timeIntervalSince(t))) s" : msg)
+            }
+        } else {
+            log("SKIP  media conversions (ffmpeg not installed)")
+        }
+        FileToolsPanel.closeAll()
+    }
+
+    private static func finish() {
+        log(failures == 0 ? "\nALL TESTS PASSED" : "\n\(failures) FAILURE(S)")
+        try? lines.joined(separator: "\n").write(to: outDir.appendingPathComponent("report.txt"), atomically: true, encoding: .utf8)
+        exit(failures == 0 ? 0 : 1)
+    }
+
+    // MARK: Pieces
+
+    private static func overlayTest(_ base: CGImage) {
+        guard let screen = NSScreen.main else { return }
+        let size = CGSize(width: CGFloat(base.width) / 2, height: CGFloat(base.height) / 2)
+        let cap = Capture(image: base, screen: screen, scale: 2)
+        let view = SelectionView(frame: CGRect(origin: .zero, size: size), capture: cap, mode: .area, windowRects: [])
+        var finished: CGRect?
+        view.onFinish = { finished = $0 }
+        func ev(_ type: NSEvent.EventType, _ p: CGPoint) -> NSEvent? {
+            NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: 0, windowNumber: 0,
+                               context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+        }
+        if let e = ev(.leftMouseDown, CGPoint(x: 300, y: 700)) { view.mouseDown(with: e) }
+        if let e = ev(.leftMouseDragged, CGPoint(x: 700, y: 450)) { view.mouseDragged(with: e) }
+        if let e = ev(.leftMouseDragged, CGPoint(x: 1000, y: 250)) { view.mouseDragged(with: e) }
+        if let layer = view.layer,
+           let ctx = CGContext(data: nil, width: base.width, height: base.height, bitsPerComponent: 8, bytesPerRow: 0,
+                               space: ImageUtil.srgb, bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue) {
+            ctx.scaleBy(x: 2, y: 2)
+            layer.render(in: ctx)
+            if let img = ctx.makeImage() { write(img, "01-overlay-selecting.png") }
+        }
+        if let e = ev(.leftMouseUp, CGPoint(x: 1000, y: 250)) { view.mouseUp(with: e) }
+        check(finished.map { Int($0.width) == 700 && Int($0.height) == 450 } ?? false,
+              "overlay drag selection", finished.map { "\(Int($0.width))×\(Int($0.height)) pt" } ?? "none")
+        view.releaseImages()
+    }
+
+    private static func sampleAnnotations(_ c: CanvasView) -> [Annotation] {
+        func a(_ t: Tool, _ pts: [CGPoint], color: Int, filled: Bool = false, text: String = "", n: Int = 0) -> Annotation {
+            var x = Annotation(tool: t, points: pts, color: Config.palette[color], width: 8, fontSize: 40)
+            x.filled = filled; x.text = text; x.number = n
+            return x
+        }
+        return [
+            a(.pixelate, [CGPoint(x: 1150, y: 620), CGPoint(x: 1500, y: 760)], color: 0),
+            a(.blur, [CGPoint(x: 1150, y: 800), CGPoint(x: 1500, y: 940)], color: 0),
+            a(.eraser, [CGPoint(x: 60, y: 880), CGPoint(x: 360, y: 960)], color: 0),
+            a(.spotlight, [CGPoint(x: 40, y: 40), CGPoint(x: 1000, y: 520)], color: 0),
+            a(.magnifier, [CGPoint(x: 1350, y: 300), CGPoint(x: 1450, y: 300)], color: 4),
+            a(.arrow, [CGPoint(x: 700, y: 760), CGPoint(x: 1050, y: 560)], color: 0),
+            a(.line, [CGPoint(x: 80, y: 600), CGPoint(x: 500, y: 600)], color: 3),
+            a(.rect, [CGPoint(x: 80, y: 80), CGPoint(x: 600, y: 300)], color: 0),
+            a(.rect, [CGPoint(x: 620, y: 80), CGPoint(x: 760, y: 200)], color: 2, filled: true),
+            a(.ellipse, [CGPoint(x: 780, y: 80), CGPoint(x: 980, y: 280)], color: 4),
+            a(.text, [CGPoint(x: 90, y: 660)], color: 0, text: "Outline text"),
+            a(.text, [CGPoint(x: 520, y: 660)], color: 4, filled: true, text: "Label text"),
+            a(.step, [CGPoint(x: 620, y: 420)], color: 0, n: 1),
+            a(.step, [CGPoint(x: 700, y: 420)], color: 0, n: 2),
+            a(.step, [CGPoint(x: 780, y: 420)], color: 0, n: 3),
+            a(.pen, (0..<40).map { CGPoint(x: 1100 + Double($0) * 12, y: 420 + sin(Double($0) / 4) * 40) }, color: 5),
+            a(.highlighter, [CGPoint(x: 80, y: 760), CGPoint(x: 640, y: 760)], color: 2),
+            a(.measure, [CGPoint(x: 80, y: 840), CGPoint(x: 640, y: 840)], color: 6),
+        ]
+    }
+
+    /// A fake desktop: gradient, a window with a title bar, text and colored swatches.
+    private static func syntheticScreen(width: Int, height: Int) -> CGImage {
+        let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: ImageUtil.srgb,
+                            bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
+        let g = CGGradient(colorsSpace: ImageUtil.srgb, colors: [NSColor.systemTeal.cgColor, NSColor.systemIndigo.cgColor] as CFArray,
+                           locations: [0, 1])!
+        ctx.drawLinearGradient(g, start: .zero, end: CGPoint(x: width, y: height), options: [])
+        // Known swatch at top-left (Quartz y-up → top-left in image coords is near y = height)
+        ctx.setFillColor(CGColor(srgbRed: 1, green: 0x3B / 255.0, blue: 0x30 / 255.0, alpha: 1))
+        ctx.fill(CGRect(x: 60, y: 60, width: 120, height: 80))
+        // Window
+        let win = CGRect(x: 240, y: 260, width: 2200, height: 1300)
+        ctx.setFillColor(NSColor.white.cgColor)
+        ctx.fill(win)
+        ctx.setFillColor(NSColor(white: 0.92, alpha: 1).cgColor)
+        ctx.fill(CGRect(x: win.minX, y: win.maxY - 80, width: win.width, height: 80))
+        for (i, c) in [NSColor.systemRed, .systemYellow, .systemGreen].enumerated() {
+            ctx.setFillColor(c.cgColor)
+            ctx.fillEllipse(in: CGRect(x: win.minX + 30 + CGFloat(i) * 44, y: win.maxY - 56, width: 28, height: 28))
+        }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+        let lines = ["MacPanda self-test", "The quick brown fox jumps over the lazy dog", "Order #12345 confirmed", "support@example.com"]
+        for (i, s) in lines.enumerated() {
+            NSAttributedString(string: s, attributes: [
+                .font: NSFont.systemFont(ofSize: i == 0 ? 72 : 48, weight: i == 0 ? .bold : .regular),
+                .foregroundColor: NSColor.black,
+            ]).draw(at: CGPoint(x: win.minX + 80, y: win.maxY - 220 - CGFloat(i) * 110))
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        for (i, c) in Config.palette.enumerated() {
+            ctx.setFillColor(c.cgColor)
+            ctx.fill(CGRect(x: win.minX + 80 + CGFloat(i) * 150, y: win.minY + 120, width: 120, height: 120))
+        }
+        return ctx.makeImage()!
+    }
+}

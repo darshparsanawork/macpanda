@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>                 <string>MacPanda</string>
+    <key>CFBundleDisplayName</key>          <string>MacPanda</string>
+    <key>CFBundleIdentifier</key>           <string>com.macpanda.app</string>
+    <key>CFBundleExecutable</key>           <string>MacPanda</string>
+    <key>CFBundleIconFile</key>             <string>AppIcon</string>
+    <key>CFBundlePackageType</key>          <string>APPL</string>
+    <key>CFBundleShortVersionString</key>   <string>1.0.0</string>
+    <key>CFBundleVersion</key>              <string>1</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>LSMinimumSystemVersion</key>       <string>14.0</string>
+    <key>LSUIElement</key>                  <true/>
+    <key>LSApplicationCategoryType</key>    <string>public.app-category.productivity</string>
+    <key>NSHighResolutionCapable</key>      <true/>
+    <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+    <key>NSHumanReadableCopyright</key>     <string>Free and open source. MIT License.</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>MacPanda reads the files you've selected in Finder so it can convert or split them.</string>
+
+    <!-- macpanda://area, fullscreen, text, color, files?path=…, dashboard/… -->
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>      <string>com.macpanda.app</string>
+            <key>CFBundleURLSchemes</key>   <array><string>macpanda</string></array>
+        </dict>
+    </array>
+
+    <!-- Finder: right-click → Quick Actions / Services → Convert & Split with MacPanda -->
+    <key>NSServices</key>
+    <array>
+        <dict>
+            <key>NSMenuItem</key>           <dict><key>default</key><string>Convert &amp; Split with MacPanda</string></dict>
+            <key>NSMessage</key>            <string>openFileTools</string>
+            <key>NSPortName</key>           <string>MacPanda</string>
+            <key>NSRequiredContext</key>    <dict/>
+            <key>NSSendFileTypes</key>      <array><string>public.item</string><string>public.folder</string></array>
+            <key>NSServiceDescription</key> <string>Convert, split, merge or zip the selected files with MacPanda File Tools.</string>
+            <key>NSIconName</key>           <string>NSActionTemplate</string>
+        </dict>
+    </array>
+
+    <!-- "Open With → MacPanda" and drag-onto-app open File Tools (never becomes a default handler). -->
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>     <string>Any file</string>
+            <key>CFBundleTypeRole</key>     <string>Viewer</string>
+            <key>LSHandlerRank</key>        <string>None</string>
+            <key>LSItemContentTypes</key>   <array><string>public.item</string></array>
+        </dict>
+    </array>
+</dict>
+</plist>

@@ -1,0 +1,170 @@
+import Foundation
+
+/// What happens right after you select an area.
+enum AfterCapture: String, CaseIterable, Identifiable {
+    case editor, copy, save, copyAndSave
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .editor: "Open the editor"
+        case .copy: "Copy to clipboard"
+        case .save: "Save to folder"
+        case .copyAndSave: "Copy and save"
+        }
+    }
+}
+
+enum ImageFormat: String, CaseIterable, Identifiable {
+    case png, jpeg
+    var id: String { rawValue }
+    var ext: String { self == .png ? "png" : "jpg" }
+}
+
+/// Thin, typed wrapper over UserDefaults. Keys are shared with the SwiftUI settings (@AppStorage).
+enum Prefs {
+    private static let d = UserDefaults.standard
+
+    enum Key {
+        static let saveFolder = "saveFolder"
+        static let closeAfterExport = "closeAfterExport"
+        static let afterCapture = "afterCapture"
+        static let format = "imageFormat"
+        static let jpegQuality = "jpegQuality"
+        static let showLoupe = "showLoupe"
+        static let showHint = "showHint"
+        static let playSound = "playSound"
+    }
+
+    static var saveFolder: URL {
+        get {
+            if let p = d.string(forKey: Key.saveFolder), FileManager.default.fileExists(atPath: p) {
+                return URL(fileURLWithPath: p, isDirectory: true)
+            }
+            return FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+                ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Downloads")
+        }
+        set { d.set(newValue.path, forKey: Key.saveFolder) }
+    }
+
+    /// Close the editor right after Copy / Save (fast "capture → paste" workflow).
+    static var closeAfterExport: Bool {
+        get { d.object(forKey: Key.closeAfterExport) as? Bool ?? true }
+        set { d.set(newValue, forKey: Key.closeAfterExport) }
+    }
+
+    static var afterCapture: AfterCapture {
+        get { AfterCapture(rawValue: d.string(forKey: Key.afterCapture) ?? "") ?? .editor }
+        set { d.set(newValue.rawValue, forKey: Key.afterCapture) }
+    }
+
+    static var format: ImageFormat {
+        get { ImageFormat(rawValue: d.string(forKey: Key.format) ?? "") ?? .png }
+        set { d.set(newValue.rawValue, forKey: Key.format) }
+    }
+
+    static var jpegQuality: Double {
+        get { d.object(forKey: Key.jpegQuality) as? Double ?? 0.85 }
+        set { d.set(newValue, forKey: Key.jpegQuality) }
+    }
+
+    static var showLoupe: Bool {
+        get { d.object(forKey: Key.showLoupe) as? Bool ?? true }
+        set { d.set(newValue, forKey: Key.showLoupe) }
+    }
+
+    static var showHint: Bool {
+        get { d.object(forKey: Key.showHint) as? Bool ?? true }
+        set { d.set(newValue, forKey: Key.showHint) }
+    }
+
+    static var playSound: Bool {
+        get { d.object(forKey: Key.playSound) as? Bool ?? false }
+        set { d.set(newValue, forKey: Key.playSound) }
+    }
+
+    // OCR
+    /// Structured document OCR (paragraphs + tables, macOS 26+) instead of plain lines.
+    static var ocrStructured: Bool {
+        get { d.object(forKey: "ocrStructured") as? Bool ?? true }
+        set { d.set(newValue, forKey: "ocrStructured") }
+    }
+    /// Also read QR codes / barcodes in OCR captures.
+    static var ocrCodes: Bool {
+        get { d.object(forKey: "ocrCodes") as? Bool ?? true }
+        set { d.set(newValue, forKey: "ocrCodes") }
+    }
+
+    // File Tools
+    /// nil = write results next to the original file.
+    static var fileOutputFolder: URL? {
+        get { d.string(forKey: "fileOutputFolder").map { URL(fileURLWithPath: $0, isDirectory: true) } }
+        set { d.set(newValue?.path, forKey: "fileOutputFolder") }
+    }
+    static var splitSizeMB: Double {
+        get { d.object(forKey: "splitSizeMB") as? Double ?? 25 }
+        set { d.set(newValue, forKey: "splitSizeMB") }
+    }
+    static var splitRows: Int {
+        get { d.object(forKey: "splitRows") as? Int ?? 100_000 }
+        set { d.set(newValue, forKey: "splitRows") }
+    }
+    static var splitPages: Int {
+        get { d.object(forKey: "splitPages") as? Int ?? 1 }
+        set { d.set(newValue, forKey: "splitPages") }
+    }
+    /// 0 = highest (V0 ≈ 245 kbps), 1 = standard (V2 ≈ 190 kbps), 2 = small (V5 ≈ 130 kbps)
+    static var mp3Quality: Int {
+        get { d.object(forKey: "mp3Quality") as? Int ?? 1 }
+        set { d.set(newValue, forKey: "mp3Quality") }
+    }
+    static var imageMaxSize: Int {
+        get { d.object(forKey: "imageMaxSize") as? Int ?? 2048 }
+        set { d.set(newValue, forKey: "imageMaxSize") }
+    }
+
+    static var hasOnboarded: Bool {
+        get { d.bool(forKey: "hasOnboarded") }
+        set { d.set(newValue, forKey: "hasOnboarded") }
+    }
+
+    // Editor state that persists between screenshots
+    static var colorIndex: Int {
+        get { min(max(d.integer(forKey: "colorIndex"), 0), Config.palette.count - 1) }
+        set { d.set(newValue, forKey: "colorIndex") }
+    }
+
+    static var widthIndex: Int {
+        get { min(max(d.object(forKey: "widthIndex") as? Int ?? 1, 0), Config.strokeWidths.count - 1) }
+        set { d.set(newValue, forKey: "widthIndex") }
+    }
+
+    static var tool: Tool {
+        get {
+            let t = Tool(rawValue: d.string(forKey: "tool") ?? "") ?? .arrow
+            return t.isOneShot ? .arrow : t
+        }
+        set { d.set(newValue.rawValue, forKey: "tool") }
+    }
+
+    static var fill: Bool {
+        get { d.bool(forKey: "fill") }
+        set { d.set(newValue, forKey: "fill") }
+    }
+
+    static var backdrop: Backdrop {
+        get { Backdrop(rawValue: d.integer(forKey: "backdrop")) ?? .none }
+        set { d.set(newValue.rawValue, forKey: "backdrop") }
+    }
+
+    /// Last selected area (screen-local points) for "Repeat Last Area".
+    static var lastArea: (displayID: UInt32, rect: CGRect)? {
+        get {
+            guard let a = d.array(forKey: "lastArea") as? [Double], a.count == 5 else { return nil }
+            return (UInt32(a[0]), CGRect(x: a[1], y: a[2], width: a[3], height: a[4]))
+        }
+        set {
+            guard let v = newValue else { d.removeObject(forKey: "lastArea"); return }
+            d.set([Double(v.displayID), v.rect.minX, v.rect.minY, v.rect.width, v.rect.height], forKey: "lastArea")
+        }
+    }
+}
