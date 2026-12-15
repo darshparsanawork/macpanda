@@ -22,25 +22,24 @@ final class ScreenshotTool {
         }
     }
 
+    /// Freezes every display (the one under the pointer first) and lets the user select on any of them.
     private func capture(mode: OverlayMode) {
         busy = true
-        let screen = NSScreen.underMouse
         let t0 = DispatchTime.now().uptimeNanoseconds
         Task { @MainActor in
             defer { busy = false }
             do {
-                let cap = try await ScreenCapturer.shared.capture(screen: screen)
-                Log.event("captured \(cap.image.width)x\(cap.image.height) in \(Log.ms(since: t0))")
-                let scale = cap.scale, displayID = screen.displayID, target = cap.screen
-                SelectionOverlay.present(cap, mode: mode) { [weak self] result in
+                let caps = try await ScreenCapturer.shared.captureAll()
+                Log.event("captured \(caps.count) display(s) [\(caps.map { "\($0.image.width)x\($0.image.height)" }.joined(separator: ", "))] in \(Log.ms(since: t0))")
+                SelectionOverlay.present(caps, mode: mode) { [weak self] result in
                     switch result {
-                    case let .image(img, rect):
+                    case let .image(img, rect, screen, scale):
                         if mode == .text {
                             Toast.show("Reading text…", symbol: "text.viewfinder", duration: 6)
                             Output.recognizeText(in: img) { OCR.deliver($0) }
                         } else {
-                            Prefs.lastArea = (displayID, rect)
-                            self?.deliver(img, scale: scale, screen: target)
+                            Prefs.lastArea = (screen.displayID, rect)
+                            self?.deliver(img, scale: scale, screen: screen)
                         }
                     case let .color(c):
                         let hex = ImageUtil.hex(c)

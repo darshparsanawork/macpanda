@@ -122,13 +122,24 @@ enum SelfTest {
         check(Action.colorPicker.defaultShortcut?.display == "⇧⌘1", "default color shortcut ⌘⇧1", "")
         check(Action.fullscreen.defaultShortcut?.display == "⇧⌘4", "default full-screen shortcut ⌘⇧4", "")
 
-        // 5. Dashboard, every page
+        // 5. Link Cleaner rules, helper logic, Dashboard (every page), setup assistant
+        linkCleanerTests()
+        helperTests()
+        let lcWasOn = Modules.isEnabled(.linkCleaner)
+        Modules.setEnabled(.linkCleaner, true)
+        for (i, step) in Setup.Step.allCases.enumerated() where step != .battery || ModuleID.battery.isAvailable {
+            Setup.show(at: step)
+            pump(0.25)
+            if let v = Setup.windowForTesting?.contentView, let img = snapshot(v) { write(img, "4\(i)-setup-\(step).png") }
+        }
+        Setup.windowForTesting?.close()
         for p in Dashboard.Page.allCases {
             Dashboard.show(p)
             pump(0.25)
             if let v = Dashboard.windowForTesting?.contentView, let img = snapshot(v) { write(img, "2\(p.rawValue)-dashboard.png") }
         }
         Dashboard.close()
+        Modules.setEnabled(.linkCleaner, lcWasOn)
 
         // 6. Menu-bar panel + battery
         let bar = MenuBarPanel.shared.viewForTesting()
@@ -349,6 +360,52 @@ enum SelfTest {
         let pages = c5.first.flatMap { PDFDocument(url: $0) }?.pageCount ?? 0
         check(okp && ok6 && fileBytes(c5.first) <= 1_000_000 && pages == 2, "compress PDF under 1 MB (\(fmt(fileBytes(pdf.first))) in)",
               "\(note6) · \(String(format: "%.2f", Date().timeIntervalSince(t))) s")
+    }
+
+    /// Real-world links: trackers go, everything a page needs stays.
+    private static func linkCleanerTests() {
+        let cases: [(String, String?, String)] = [
+            ("https://example.com/page?utm_source=newsletter&utm_medium=email&id=42", "https://example.com/page?id=42", "utm tags removed, id kept"),
+            ("https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s&si=AbCdEf&pp=ygUF", "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s", "YouTube keeps v + timestamp"),
+            ("https://youtu.be/dQw4w9WgXcQ?si=xyz&t=90", "https://youtu.be/dQw4w9WgXcQ?t=90", "youtu.be keeps timestamp"),
+            ("https://www.google.com/url?sa=t&url=https%3A%2F%2Fshop.example.com%2Fitem%3Fid%3D7%26gclid%3Dabc&ved=2ah", "https://shop.example.com/item?id=7", "Google redirect unwrapped + cleaned"),
+            ("https://shop.example.com/dashboard?gclid=Cj0K&gad_source=1&srsltid=AfmBOo&tab=billing", "https://shop.example.com/dashboard?tab=billing", "Google Ads tags removed, tab kept"),
+            ("https://app.example.com/auth/verify?token=eyJabc&email=a%40b.com&utm_source=email&utm_campaign=welcome", "https://app.example.com/auth/verify?token=eyJabc&email=a%40b.com", "verify link keeps token + email"),
+            ("https://bucket.s3.amazonaws.com/f.pdf?X-Amz-Algorithm=AWS4&X-Amz-Signature=abc&utm_source=x", "https://bucket.s3.amazonaws.com/f.pdf?X-Amz-Algorithm=AWS4&X-Amz-Signature=abc&utm_source=x", "signed link untouched"),
+            ("https://myapp.firebaseapp.com/__/auth/action?mode=resetPassword&oobCode=XYZ&apiKey=AIza&lang=en", "https://myapp.firebaseapp.com/__/auth/action?mode=resetPassword&oobCode=XYZ&apiKey=AIza&lang=en", "password reset untouched"),
+            ("https://www.google.com/search?q=mac+panda&sca_esv=123&ei=abc&ved=0ah&uact=5&oq=mac&gs_lp=Egx", "https://www.google.com/search?q=mac+panda", "Google search keeps the query"),
+            ("https://www.amazon.in/Apple-MacBook-Chip/dp/B0CX23V2ZK/ref=sr_1_3?crid=2X&keywords=macbook&qid=17&sr=8-3&th=1", "https://www.amazon.in/dp/B0CX23V2ZK?th=1", "Amazon → /dp/ASIN + variant"),
+            ("https://x.com/user/status/123?s=20&t=AbC", "https://x.com/user/status/123", "X share tags removed"),
+            ("https://l.facebook.com/l.php?u=https%3A%2F%2Fnews.example.org%2Fstory%3Ffbclid%3DIwAR&h=AT0", "https://news.example.org/story", "Facebook redirect unwrapped"),
+            ("https://docs.example.com/guide?utm_source=x#install", "https://docs.example.com/guide#install", "anchor kept"),
+            ("https://open.spotify.com/track/abc?si=123&context=spotify%3Aplaylist%3A1", "https://open.spotify.com/track/abc?context=spotify%3Aplaylist%3A1", "Spotify keeps context"),
+            ("https://login.example.com/magic?code=abc&state=xyz&mc_cid=1", "https://login.example.com/magic?code=abc&state=xyz", "magic link keeps code + state"),
+            ("https://github.com/darshparsanawork/macpanda", "https://github.com/darshparsanawork/macpanda", "clean link unchanged"),
+            ("hello world https://example.com", nil, "plain text ignored"),
+        ]
+        var ok = 0
+        for (input, want, name) in cases {
+            let got = LinkRules.clean(input)?.cleaned
+            if got == want { ok += 1 } else { check(false, "link cleaner: \(name)", "got \(got ?? "nil")") }
+        }
+        check(ok == cases.count, "link cleaner: \(ok)/\(cases.count) real-world links", "")
+    }
+
+    /// Battery helper: read-only status and decision logic (never writes to the battery controller).
+    private static func helperTests() {
+        let path = ChargeLimit.Helper.bundledPath
+        guard FileManager.default.isExecutableFile(atPath: path) else { log("SKIP  battery helper (not built)"); return }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: path)
+        p.arguments = ["--test-logic"]
+        let out = Pipe()
+        p.standardOutput = out
+        try? p.run()
+        p.waitUntilExit()
+        let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        let passes = text.components(separatedBy: "PASS").count - 1
+        check(p.terminationStatus == 0 && passes >= 13, "battery helper logic", "\(passes) cases")
+        log("      battery controller mode on this Mac: \(ChargeLimit.Helper.capability) · macOS limit supported: \(ChargeLimit.Native.isSupported) \(ChargeLimit.Native.available())")
     }
 
     private static func finish() {

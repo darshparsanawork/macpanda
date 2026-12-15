@@ -55,6 +55,21 @@ final class ScreenCapturer {
         return c
     }
 
+    /// Every connected display, captured in parallel. The display under the pointer comes first.
+    /// If a secondary display fails (e.g. it's asleep), the others are still returned.
+    func captureAll() async throws -> [Capture] {
+        let primary = NSScreen.underMouse
+        let others = NSScreen.screens.filter { $0.displayID != primary.displayID }
+        let first = try await capture(screen: primary)
+        guard !others.isEmpty else { return [first] }
+        var rest: [Capture] = []
+        await withTaskGroup(of: Capture?.self) { group in
+            for s in others { group.addTask { try? await self.capture(screen: s) } }
+            for await c in group { if let c { rest.append(c) } }
+        }
+        return [first] + rest
+    }
+
     func capture(screen: NSScreen) async throws -> Capture {
         // Fast path (~16 ms on Apple silicon): grab the display's rect directly. Only valid when
         // none of our own windows are on screen, since this path can't exclude them.

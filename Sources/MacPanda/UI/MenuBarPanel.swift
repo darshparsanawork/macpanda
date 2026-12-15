@@ -98,12 +98,22 @@ final class MenuBarPanel: NSObject, NSPopoverDelegate {
             }
         }
 
+        if pins.contains("linkCleaner") {
+            root.addArrangedSubview(section("LINK CLEANER"))
+            let on = Modules.isEnabled(.linkCleaner)
+            let sw = Kit.toggle(on) { Modules.setEnabled(.linkCleaner, $0) }
+            sw.controlSize = .small
+            let text = on ? "On · \(Prefs.linkCleanerCount) links cleaned" : "Off · copy links without trackers"
+            full(Kit.hstack([Kit.symbol("link", size: 15, color: ModuleID.linkCleaner.tint),
+                             Kit.label(text, size: 12.5, weight: .medium), Kit.spacer(), sw], spacing: 10))
+        }
+
         if Modules.isEnabled(.battery), pins.contains("battery"), let b = Battery.read() {
             root.addArrangedSubview(section("BATTERY"))
             full(BatteryStrip(status: b) { [weak self] in self?.close(); Dashboard.show(.battery) })
         }
 
-        if !anyTiles && !pins.contains("battery") {
+        if !anyTiles && !pins.contains("battery") && !pins.contains("linkCleaner") {
             full(Kit.wrapping("Nothing pinned yet. Choose tools in Customize.", size: 12, width: inner))
         }
 

@@ -70,7 +70,8 @@ else
   LOG="$BUILD_DIR/build.log"
   ARCH_FLAGS=()
   [[ "${MACPANDA_UNIVERSAL:-0}" == "1" ]] && ARCH_FLAGS=(--arch arm64 --arch x86_64)   # needs full Xcode
-  if ! swift build -c release --product "$APP" ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} >"$LOG" 2>&1; then
+  if ! { swift build -c release --product "$APP" ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} \
+         && swift build -c release --product macpanda-battery-helper ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"}; } >"$LOG" 2>&1; then
     grep -E "error:" "$LOG" | head -20 >&2 || tail -30 "$LOG" >&2
     die "Build failed — full log: build/build.log"
   fi
@@ -82,6 +83,10 @@ else
   rm -rf "$APP_SRC"
   mkdir -p "$APP_SRC/Contents/MacOS" "$APP_SRC/Contents/Resources"
   cp "$BIN_DIR/$APP" "$APP_SRC/Contents/MacOS/$APP"
+  # Optional battery helper: shipped inside the app, installed as a LaunchDaemon only on request.
+  mkdir -p "$APP_SRC/Contents/Library/LaunchServices"
+  cp "$BIN_DIR/macpanda-battery-helper" "$APP_SRC/Contents/Library/LaunchServices/macpanda-battery-helper"
+  strip -x "$APP_SRC/Contents/Library/LaunchServices/macpanda-battery-helper" 2>/dev/null || true
   cp "$ROOT/Resources/Info.plist" "$APP_SRC/Contents/Info.plist"
   cp "$ROOT/Resources/AppIcon.icns" "$APP_SRC/Contents/Resources/AppIcon.icns"
   if [[ -n "${MACPANDA_VERSION:-}" ]]; then
@@ -102,6 +107,9 @@ else
     IDENTITY="MacPanda Signing"
     KC_ARGS=(--keychain "$KC")
   fi
+  # Nested code first (the helper), then the bundle.
+  codesign --force --sign "$IDENTITY" ${KC_ARGS[@]+"${KC_ARGS[@]}"} --identifier "com.macpanda.battery-helper" --timestamp=none \
+    "$APP_SRC/Contents/Library/LaunchServices/macpanda-battery-helper" >/dev/null 2>&1 || die "Code signing the battery helper failed."
   codesign --force --sign "$IDENTITY" ${KC_ARGS[@]+"${KC_ARGS[@]}"} --identifier "$BUNDLE_ID" --timestamp=none "$APP_SRC" >/dev/null 2>&1 \
     || die "Code signing failed (identity: $IDENTITY)."
   if [[ "$IDENTITY" == "-" ]]; then ok "Signed (ad-hoc)"; else ok "Signed with: $IDENTITY"; fi

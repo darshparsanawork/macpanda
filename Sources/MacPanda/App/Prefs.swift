@@ -132,9 +132,28 @@ enum Prefs {
         get { d.object(forKey: "fileCloseAfterRun") as? Bool ?? true }
         set { d.set(newValue, forKey: "fileCloseAfterRun") }
     }
+    // Link Cleaner
+    static var linkCleanerToast: Bool {
+        get { d.object(forKey: "linkCleanerToast") as? Bool ?? true }
+        set { d.set(newValue, forKey: "linkCleanerToast") }
+    }
+    /// Domains (and their subdomains) whose links are never changed.
+    static var linkCleanerSkipDomains: [String] {
+        get { d.stringArray(forKey: "linkCleanerSkip") ?? [] }
+        set { d.set(newValue.map { $0.lowercased().trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }, forKey: "linkCleanerSkip") }
+    }
+    static var linkCleanerCount: Int {
+        get { d.integer(forKey: "linkCleanerCount") }
+        set { d.set(newValue, forKey: "linkCleanerCount") }
+    }
+    static var linkCleanerRemoved: Int {
+        get { d.integer(forKey: "linkCleanerRemoved") }
+        set { d.set(newValue, forKey: "linkCleanerRemoved") }
+    }
+
     /// Tools pinned to the menu-bar panel (Action raw values + "battery").
     static var menuBarPins: [String] {
-        get { d.stringArray(forKey: "menuBarPins") ?? ["area", "text", "colorPicker", "fullscreen", "fileToolsForSelection", "fileToolsWindow", "battery"] }
+        get { d.stringArray(forKey: "menuBarPins") ?? ["area", "text", "colorPicker", "fullscreen", "fileToolsForSelection", "fileToolsWindow", "linkCleaner", "battery"] }
         set { d.set(newValue, forKey: "menuBarPins") }
     }
 

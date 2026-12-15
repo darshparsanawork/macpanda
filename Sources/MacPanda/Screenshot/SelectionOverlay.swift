@@ -11,104 +11,130 @@ final class OverlayPanel: NSPanel {
 enum OverlayMode { case area, text, color }
 
 enum OverlayResult {
-    /// Cropped image (independent copy) and the selected rect in screen-local points.
-    case image(CGImage, CGRect)
+    /// Cropped image (independent copy), the selected rect in screen-local points, and where it came from.
+    case image(CGImage, CGRect, screen: NSScreen, scale: CGFloat)
     case color(NSColor)
 }
 
-/// Shows the frozen screen, lets the user drag a region (or click a window / pick a pixel),
-/// then hands back the result and frees the full-screen bitmap immediately.
+/// Freezes every connected display at once and lets the user drag a region (or click a window /
+/// pick a pixel) on whichever display they like. Crosshair, loupe and hint follow the pointer
+/// from screen to screen; the display under the pointer always has keyboard focus (Esc, Return,
+/// Space). When anything finishes, all displays are released together and every full-screen
+/// bitmap is freed immediately.
 @MainActor
 final class SelectionOverlay {
     private static var active: SelectionOverlay?
     static var isActive: Bool { active != nil }
-    static func cancelActive() { active?.finish(nil) }
+    static func cancelActive() { active?.finish(nil, from: nil) }
 
-    private let panel: OverlayPanel
-    private let view: SelectionView
-    private var capture: Capture?
+    /// One frozen display: its panel, view and captured image.
+    private final class Session {
+        let panel: OverlayPanel
+        let view: SelectionView
+        var capture: Capture?
+        init(panel: OverlayPanel, view: SelectionView, capture: Capture) {
+            self.panel = panel; self.view = view; self.capture = capture
+        }
+    }
+
+    private var sessions: [Session] = []
     private let mode: OverlayMode
     private let completion: @MainActor (OverlayResult) -> Void
+    private var screenObserver: NSObjectProtocol?
 
-    static func present(_ capture: Capture, mode: OverlayMode = .area,
+    /// `captures` holds one capture per display; the first is where the pointer is.
+    static func present(_ captures: [Capture], mode: OverlayMode = .area,
                         completion: @escaping @MainActor (OverlayResult) -> Void) {
-        guard active == nil else { return }
-        let overlay = SelectionOverlay(capture: capture, mode: mode, completion: completion)
+        guard active == nil, !captures.isEmpty else { return }
+        let overlay = SelectionOverlay(captures: captures, mode: mode, completion: completion)
         active = overlay
         overlay.show()
     }
 
-    private init(capture: Capture, mode: OverlayMode, completion: @escaping @MainActor (OverlayResult) -> Void) {
-        self.capture = capture
+    private init(captures: [Capture], mode: OverlayMode, completion: @escaping @MainActor (OverlayResult) -> Void) {
         self.mode = mode
         self.completion = completion
-        let frame = capture.screen.frame
-        panel = OverlayPanel(contentRect: frame,
-                             styleMask: [.borderless, .nonactivatingPanel],
-                             backing: .buffered, defer: false)
-        panel.level = .screenSaver
-        panel.isOpaque = true
-        panel.backgroundColor = .black
-        panel.hasShadow = false
-        panel.isReleasedWhenClosed = false
-        panel.acceptsMouseMovedEvents = true
-        panel.hidesOnDeactivate = false
-        panel.animationBehavior = .none
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
-
-        view = SelectionView(frame: NSRect(origin: .zero, size: frame.size), capture: capture, mode: mode,
-                             windowRects: mode == .color ? [] : SelectionOverlay.windowRects(on: capture.screen))
-        panel.contentView = view
-        view.onFinish = { [weak self] rect in self?.finish(rect) }
+        for capture in captures {
+            let frame = capture.screen.frame
+            let panel = OverlayPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
+                                     backing: .buffered, defer: false)
+            panel.level = .screenSaver
+            panel.isOpaque = true
+            panel.backgroundColor = .black
+            panel.hasShadow = false
+            panel.isReleasedWhenClosed = false
+            panel.acceptsMouseMovedEvents = true
+            panel.hidesOnDeactivate = false
+            panel.animationBehavior = .none
+            panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+            let view = SelectionView(frame: NSRect(origin: .zero, size: frame.size), capture: capture, mode: mode,
+                                     windowRects: mode == .color ? [] : SelectionOverlay.windowRects(on: capture.screen))
+            panel.contentView = view
+            let session = Session(panel: panel, view: view, capture: capture)
+            view.onFinish = { [weak self, weak session] rect in self?.finish(rect, from: session) }
+            sessions.append(session)
+        }
+        // A display plugged in or out mid-selection invalidates the frozen images: cancel cleanly.
+        screenObserver = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
+                                                                object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { SelectionOverlay.cancelActive() }
+        }
     }
 
     private func show() {
-        guard let capture else { return }
-        panel.setFrame(capture.screen.frame, display: false)
-        panel.makeKeyAndOrderFront(nil)
-        panel.makeFirstResponder(view)
-        view.syncToMouse()
+        for s in sessions {
+            guard let capture = s.capture else { continue }
+            s.panel.setFrame(capture.screen.frame, display: false)
+            s.panel.orderFrontRegardless()
+            s.view.syncToMouse()
+        }
+        // Keyboard focus goes to the display under the pointer.
+        let p = NSEvent.mouseLocation
+        let focus = sessions.first { NSMouseInRect(p, $0.panel.frame, false) } ?? sessions[0]
+        focus.panel.makeKeyAndOrderFront(nil)
+        focus.panel.makeFirstResponder(focus.view)
         NSCursor.crosshair.set()
     }
 
-    private func finish(_ rect: CGRect?) {
-        guard let capture else { return }
-        let result: OverlayResult?
-        if let rect {
+    private func finish(_ rect: CGRect?, from session: Session?) {
+        guard SelectionOverlay.active === self else { return }
+        var result: OverlayResult?
+        if let rect, let session, let capture = session.capture {
             switch mode {
             case .color:
                 // Same truncation as the live label, so the copied color is the one shown.
                 let p = CGPoint(x: floor(rect.minX * capture.scale),
-                                y: floor((view.bounds.height - rect.minY) * capture.scale))
+                                y: floor((session.view.bounds.height - rect.minY) * capture.scale))
                 result = ImageUtil.color(at: p, in: capture.image).map { .color($0) }
             case .area, .text:
-                result = crop(rect, in: capture).map { .image($0, rect) }
+                result = crop(rect, in: capture, viewHeight: session.view.bounds.height)
+                    .map { .image($0, rect, screen: capture.screen, scale: capture.scale) }
             }
-        } else {
-            result = nil
         }
 
-        // Tear down and drop every reference to the full-screen bitmap before continuing.
-        panel.orderOut(nil)
-        view.releaseImages()
-        panel.contentView = nil
-        self.capture = nil
+        // Tear down every display and drop every reference to the full-screen bitmaps.
+        for s in sessions {
+            s.panel.orderOut(nil)
+            s.view.releaseImages()
+            s.panel.contentView = nil
+            s.capture = nil
+        }
+        sessions = []
+        if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
         SelectionOverlay.active = nil
         if let result { completion(result) }
         DispatchQueue.main.async { Memory.relieve() }
     }
 
     /// View rect (points, bottom-left origin) → image pixels (top-left origin).
-    private func pixelRect(_ rect: CGRect, in capture: Capture) -> CGRect {
-        let s = capture.scale
-        let h = view.bounds.height
-        return CGRect(x: (rect.minX * s).rounded(), y: ((h - rect.maxY) * s).rounded(),
-                      width: max(1, (rect.width * s).rounded()), height: max(1, (rect.height * s).rounded()))
+    private func pixelRect(_ rect: CGRect, scale s: CGFloat, viewHeight h: CGFloat) -> CGRect {
+        CGRect(x: (rect.minX * s).rounded(), y: ((h - rect.maxY) * s).rounded(),
+               width: max(1, (rect.width * s).rounded()), height: max(1, (rect.height * s).rounded()))
     }
 
-    private func crop(_ rect: CGRect, in capture: Capture) -> CGImage? {
+    private func crop(_ rect: CGRect, in capture: Capture, viewHeight: CGFloat) -> CGImage? {
         let full = CGRect(x: 0, y: 0, width: capture.image.width, height: capture.image.height)
-        let clipped = pixelRect(rect, in: capture).intersection(full)
+        let clipped = pixelRect(rect, scale: capture.scale, viewHeight: viewHeight).intersection(full)
         guard !clipped.isNull, clipped.width >= 1, clipped.height >= 1 else { return nil }
         return ImageUtil.detachedCrop(capture.image, to: clipped)
     }
@@ -280,9 +306,13 @@ final class SelectionView: NSView {
         guard let window else { return }
         let p = NSEvent.mouseLocation
         cursor = CGPoint(x: p.x - window.frame.minX, y: p.y - window.frame.minY)
-        hoverWindow = windowRects.first { $0.contains(cursor) }
+        pointerHere = bounds.contains(cursor)
+        hoverWindow = pointerHere ? windowRects.first { $0.contains(cursor) } : nil
         update()
     }
+
+    /// Only the display under the pointer shows the crosshair, loupe, size label and hint.
+    private var pointerHere = true
 
     private func snap(_ v: CGFloat) -> CGFloat { (v * scale).rounded() / scale }
     private func snap(_ p: CGPoint) -> CGPoint { CGPoint(x: snap(p.x), y: snap(p.y)) }
@@ -309,6 +339,10 @@ final class SelectionView: NSView {
         } else {
             borderLayer.path = nil
         }
+
+        let visible: Float = (pointerHere || dragging) ? 1 : 0
+        hLine.opacity = visible; vLine.opacity = visible; loupe.opacity = visible; labelBG.opacity = visible
+        hintBG.opacity = pointerHere ? 1 : 0
 
         let px = 1 / s
         hLine.frame = CGRect(x: 0, y: snap(cursor.y), width: bounds.width, height: px)
@@ -363,7 +397,7 @@ final class SelectionView: NSView {
         super.updateTrackingAreas()
         if let trackingArea { removeTrackingArea(trackingArea) }
         let t = NSTrackingArea(rect: bounds,
-                               options: [.mouseMoved, .activeAlways, .inVisibleRect, .cursorUpdate],
+                               options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect, .cursorUpdate],
                                owner: self, userInfo: nil)
         addTrackingArea(t)
         trackingArea = t
@@ -372,7 +406,23 @@ final class SelectionView: NSView {
     override func resetCursorRects() { addCursorRect(bounds, cursor: .crosshair) }
     override func cursorUpdate(with event: NSEvent) { NSCursor.crosshair.set() }
 
+    override func mouseEntered(with event: NSEvent) {
+        pointerHere = true
+        // Keys (Esc, Return, Space) follow the pointer to this display.
+        window?.makeKey()
+        window?.makeFirstResponder(self)
+        mouseMoved(with: event)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        guard !dragging else { return }
+        pointerHere = false
+        hoverWindow = nil
+        update()
+    }
+
     override func mouseMoved(with event: NSEvent) {
+        pointerHere = true
         cursor = convert(event.locationInWindow, from: nil)
         hoverWindow = windowRects.first { $0.contains(cursor) }
         NSCursor.crosshair.set()

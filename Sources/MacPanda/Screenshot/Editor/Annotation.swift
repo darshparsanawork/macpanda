@@ -1,5 +1,7 @@
 import AppKit
 
+/// Editor tools and the annotation model: every arrow, box, text, step number, blur… is an
+/// `Annotation` value drawn by `Renderer`, so undo/redo is just keeping old arrays around.
 enum Tool: String, CaseIterable {
     case select, crop, arrow, line, rect, ellipse, text, step, pen, highlighter
     case pixelate, blur, eraser, spotlight, magnifier, measure, colorPicker

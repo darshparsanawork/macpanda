@@ -6,13 +6,14 @@ import ServiceManagement
 @MainActor
 final class Dashboard: NSWindowController, NSWindowDelegate {
     enum Page: String, CaseIterable {
-        case home, screenshot, fileTools = "filetools", battery, general, about
+        case home, screenshot, fileTools = "filetools", linkCleaner = "links", battery, general, about
 
         var title: String {
             switch self {
             case .home: "Home"
             case .screenshot: ModuleID.screenshot.name
             case .fileTools: ModuleID.fileTools.name
+            case .linkCleaner: ModuleID.linkCleaner.name
             case .battery: ModuleID.battery.name
             case .general: "General"
             case .about: "About"
@@ -24,6 +25,7 @@ final class Dashboard: NSWindowController, NSWindowDelegate {
             case .home: "square.grid.2x2"
             case .screenshot: ModuleID.screenshot.symbol
             case .fileTools: ModuleID.fileTools.symbol
+            case .linkCleaner: ModuleID.linkCleaner.symbol
             case .battery: ModuleID.battery.symbol
             case .general: "gearshape"
             case .about: "info.circle"
@@ -41,8 +43,7 @@ final class Dashboard: NSWindowController, NSWindowDelegate {
             shared?.window?.orderBack(nil)
             return
         }
-        NSApp.activate(ignoringOtherApps: true)
-        shared?.window?.makeKeyAndOrderFront(nil)
+        shared?.window?.presentOnActiveScreen()
         Log.event("dashboard window \(shared?.window?.windowNumber ?? 0) page \(page.rawValue)")
     }
 
@@ -70,7 +71,7 @@ final class Dashboard: NSWindowController, NSWindowDelegate {
         window.delegate = self
         build()
         window.center()
-        for name in [Modules.didChange, FileTools.ffmpegDidChange] {
+        for name in [Modules.didChange, FileTools.ffmpegDidChange, ChargeLimit.didChange, LinkCleaner.didClean] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.reload() }
             })
@@ -114,6 +115,7 @@ final class Dashboard: NSWindowController, NSWindowDelegate {
         addSection("TOOLS")
         add(.screenshot)
         add(.fileTools)
+        add(.linkCleaner)
         if ModuleID.battery.isAvailable { add(.battery) }
         let soon = Kit.label("More tools coming", size: 11, color: .tertiaryLabelColor)
         let soonRow = Kit.hstack([NSView(frame: NSRect(x: 0, y: 0, width: 6, height: 1)), soon, Kit.spacer()])
@@ -182,6 +184,7 @@ final class Dashboard: NSWindowController, NSWindowDelegate {
         case .home: content = DashboardPages.home(navigate: { [weak self] in self?.select($0) })
         case .screenshot: content = DashboardPages.screenshot()
         case .fileTools: content = DashboardPages.fileTools()
+        case .linkCleaner: content = DashboardPages.linkCleaner()
         case .battery: content = DashboardPages.battery()
         case .general: content = DashboardPages.general()
         case .about: content = DashboardPages.about()

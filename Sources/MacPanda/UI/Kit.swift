@@ -83,6 +83,16 @@ enum Kit {
         return f
     }
 
+    /// Text field that reports every edit.
+    static func text(_ value: String, placeholder: String = "", width: CGFloat = 300, _ change: @escaping @MainActor (String) -> Void) -> NSTextField {
+        let f = ClosureTextField(string: value)
+        f.placeholderString = placeholder
+        f.onChange = change
+        f.translatesAutoresizingMaskIntoConstraints = false
+        f.widthAnchor.constraint(equalToConstant: width).isActive = true
+        return f
+    }
+
     static func hstack(_ views: [NSView], spacing: CGFloat = 8, align: NSLayoutConstraint.Attribute = .centerY) -> NSStackView {
         let s = NSStackView(views: views)
         s.orientation = .horizontal
@@ -140,6 +150,21 @@ final class ClosureSwitch: NSSwitch {
     @objc private func fire() { onChange?(state == .on) }
 }
 
+/// Segmented control that calls back with the selected index.
+final class ClosureSegmented: NSSegmentedControl {
+    private var onChange: (@MainActor (Int) -> Void)?
+    convenience init(labels: [String], selected: Int, _ change: @escaping @MainActor (Int) -> Void) {
+        self.init(labels: labels, trackingMode: .selectOne, target: nil, action: nil)
+        selectedSegment = selected
+        onChange = change
+        target = self
+        action = #selector(fire)
+        segmentDistribution = .fillEqually
+        translatesAutoresizingMaskIntoConstraints = false
+    }
+    @objc private func fire() { onChange?(selectedSegment) }
+}
+
 final class ClosurePopUp: NSPopUpButton {
     var onChange: (@MainActor (Int) -> Void)?
     init() {
@@ -163,6 +188,18 @@ final class ClosureNumberField: NSTextField, NSTextFieldDelegate {
         let v = Double(stringValue.replacingOccurrences(of: ",", with: "")) ?? 0
         if v > 0 { onChange?(v) }
     }
+}
+
+final class ClosureTextField: NSTextField, NSTextFieldDelegate {
+    var onChange: (@MainActor (String) -> Void)?
+    convenience init(string: String) {
+        self.init(frame: .zero)
+        stringValue = string
+        delegate = self
+        bezelStyle = .roundedBezel
+        lineBreakMode = .byTruncatingMiddle
+    }
+    func controlTextDidChange(_ obj: Notification) { onChange?(stringValue) }
 }
 
 // MARK: - Card
@@ -219,8 +256,21 @@ final class SettingRow: NSView {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
         var left: [NSView] = []
-        if let symbol { left.append(Kit.symbol(symbol, size: 14, color: .secondaryLabelColor)) }
-        let text = Kit.vstack([Kit.label(title)] + (detail.map { [Kit.label($0, size: 11, color: .secondaryLabelColor)] } ?? []), spacing: 2)
+        if let symbol {
+            // Fixed-size slot so icons of different widths still line up in a column.
+            let icon = Kit.symbol(symbol, size: 14, color: .secondaryLabelColor)
+            icon.imageAlignment = .alignCenter
+            icon.translatesAutoresizingMaskIntoConstraints = false
+            icon.widthAnchor.constraint(equalToConstant: 22).isActive = true
+            icon.heightAnchor.constraint(equalToConstant: 22).isActive = true
+            left.append(icon)
+        }
+        // Long explanations wrap onto more lines instead of being cut off.
+        let detailView: NSView? = detail.map { d in
+            d.count > 60 ? Kit.wrapping(d, size: 11, color: .secondaryLabelColor, width: 380) as NSView
+                         : Kit.label(d, size: 11, color: .secondaryLabelColor)
+        }
+        let text = Kit.vstack([Kit.label(title)] + (detailView.map { [$0] } ?? []), spacing: 2)
         left.append(text)
         let row = Kit.hstack(left + [Kit.spacer(), control], spacing: 10)
         row.translatesAutoresizingMaskIntoConstraints = false

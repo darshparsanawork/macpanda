@@ -270,7 +270,8 @@ final class PinPanel: NSPanel {
 
     static func pin(_ img: CGImage, scale: CGFloat, near frame: NSRect?) {
         var size = NSSize(width: CGFloat(img.width) / scale, height: CGFloat(img.height) / scale)
-        let visible = NSScreen.underMouse.visibleFrame
+        // Pin on the display the editor was on (or under the pointer), sized to that display.
+        let visible = (frame.map { NSScreen.best(for: $0) } ?? NSScreen.underMouse).visibleFrame
         let fit = min(1, visible.width * 0.6 / size.width, visible.height * 0.6 / size.height)
         size = NSSize(width: size.width * fit, height: size.height * fit)
         let origin = frame.map { NSPoint(x: $0.midX - size.width / 2, y: $0.midY - size.height / 2) }

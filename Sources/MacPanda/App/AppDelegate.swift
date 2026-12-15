@@ -2,6 +2,10 @@ import AppKit
 import ServiceManagement
 import UniformTypeIdentifiers
 
+/// The app's hub: launch sequence, global shortcuts, the 🐼 menu-bar item (left click → panel,
+/// right click → classic menu), the `macpanda://` URL scheme, Finder Services and display changes.
+/// Each tool lives in its own folder (Screenshot/, FileTools/, LinkCleaner/, Battery/) and is
+/// reached through `perform(_:)`.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private(set) static weak var shared: AppDelegate?
@@ -15,6 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .screenshot: ScreenshotTool.shared.run(action)
         case .fileTools: FileTools.shared.run(action)
         case .battery: Dashboard.show(.battery)
+        case .linkCleaner: Dashboard.show(.linkCleaner)
         }
     }
 
@@ -33,12 +38,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NotificationCenter.default.addObserver(forName: ShortcutStore.didChange, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { AppDelegate.shared?.registerHotKeys() }
         }
+        // Link Cleaner follows its module switch.
+        LinkCleaner.shared.sync()
+        NotificationCenter.default.addObserver(forName: Modules.didChange, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { LinkCleaner.shared.sync() }
+        }
+        // Displays plugged in / unplugged / rearranged: pull every MacPanda window back onto a visible display.
+        NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated {
+                for w in NSApp.windows where w.isVisible && !(w is OverlayPanel) && !String(describing: type(of: w)).contains("Popover") {
+                    w.keepOnScreen()
+                }
+                Log.event("displays changed: \(NSScreen.screens.count) connected")
+            }
+        }
 
         if CGPreflightScreenCaptureAccess() { ScreenCapturer.shared.prewarm() }
-        if !Prefs.hasOnboarded {
+        if !Setup.resumeIfNeeded() && !Prefs.hasOnboarded {
             Prefs.hasOnboarded = true
             if SMAppService.mainApp.status != .enabled { try? SMAppService.mainApp.register() }
-            DispatchQueue.main.async { Dashboard.show(.home) }
+            DispatchQueue.main.async { Setup.show(at: .welcome) }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { Memory.relieve() }
     }
@@ -70,6 +89,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 FileTools.shared.open(items.filter { $0.name == "path" }.compactMap { $0.value.map { URL(fileURLWithPath: $0) } })
             case "finder": Self.perform(.fileToolsForSelection)
             case "panel", "menubar": showMenuBarPanel()
+            case "setup", "onboarding": Setup.show(at: Setup.Step(rawValue: Int(path.dropFirst()) ?? 0) ?? .welcome)
             case "png", "compress":
                 let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
                 FileTools.shared.quickRun(cmd, items.filter { $0.name == "path" }.compactMap { $0.value.map { URL(fileURLWithPath: $0) } })
@@ -78,6 +98,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 Dashboard.show(page)
             case "close", "cancel":
                 SelectionOverlay.cancelActive(); EditorController.closeAll(); Dashboard.close(); FileToolsPanel.closeAll()
+                MenuBarPanel.shared.close(); Setup.windowForTesting?.close()
             default: NSSound.beep()
             }
         }

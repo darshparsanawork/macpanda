@@ -1,158 +1,246 @@
-# 🐼 MacPanda
+<p align="center">
+  <img src="docs/images/banner.png" alt="MacPanda — the free, open-source toolbox in your Mac's menu bar" width="100%">
+</p>
 
-A small, free, open-source toolbox for macOS that lives in your menu bar. It has three tools so far:
+<p align="center">
+  <a href="https://github.com/darshparsanawork/macpanda/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/darshparsanawork/macpanda?style=flat-square&color=4f46e5"></a>
+  <img alt="macOS 14+" src="https://img.shields.io/badge/macOS-14%2B-111?style=flat-square&logo=apple">
+  <img alt="Apple silicon and Intel" src="https://img.shields.io/badge/Apple%20silicon%20%2B%20Intel-universal-0ea5e9?style=flat-square">
+  <img alt="Swift" src="https://img.shields.io/badge/Swift-AppKit-f97316?style=flat-square&logo=swift&logoColor=white">
+  <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/badge/license-MIT-22c55e?style=flat-square"></a>
+</p>
 
-- **Screenshot**: a Shottr-style capture and annotation tool with an area editor, OCR, a color picker and pinned screenshots.
-- **File Tools**: right-click files or folders in Finder to convert (HEIC → PNG in one click), compress under an upload limit, split, merge or archive them in bulk. Results land next to the originals, already selected in Finder.
-- **Battery**: charge, health, cycles and macOS's own charge limit at a glance.
-
-Click 🐼 in the menu bar for a panel with the tools you pinned; right-click it for the classic menu. Each tool can be switched on or off from the Dashboard, and every shortcut and pinned tile can be changed there.
+<p align="center">
+  <b>Screenshots like Shottr</b> · <b>Finder file tools</b> · <b>Clean links</b> · <b>Battery charge limit</b><br>
+  One small menu-bar app. No account, no analytics, nothing uploaded. ~15 MB of memory when idle.
+</p>
 
 ---
 
-## Install (one line)
+## ⚡️ Install in one line
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/darshparsanawork/macpanda/main/install.sh | bash
 ```
 
-This downloads the latest release and puts `MacPanda.app` in `/Applications`. It also registers the app with Spotlight and the Finder right-click menu, then launches it. No Xcode is needed.
+This downloads the latest release into `/Applications`, adds it to Spotlight and Finder's right-click menu, and opens a **setup assistant** that walks you through tools, permissions and shortcuts.
 
-**Other ways to install:**
+<details>
+<summary>Other ways to install</summary>
 
-- **DMG:** download `MacPanda.dmg` from [Releases](https://github.com/darshparsanawork/macpanda/releases) and drag the app to Applications. Builds are not notarized, so the first launch needs **right-click → Open**, or run `xattr -dr com.apple.quarantine /Applications/MacPanda.app`.
-- **From source:** needs the Xcode Command Line Tools (`xcode-select --install`).
-
+- **DMG:** download `MacPanda.dmg` from [Releases](https://github.com/darshparsanawork/macpanda/releases/latest) and drag MacPanda to Applications. Builds aren't notarized, so open it the first time with **right-click → Open**, or run `xattr -dr com.apple.quarantine /Applications/MacPanda.app`.
+- **From source** (needs Xcode Command Line Tools: `xcode-select --install`):
   ```bash
   git clone https://github.com/darshparsanawork/macpanda && cd macpanda && ./install.sh
   ```
+  Source installs are signed with a local identity, so permissions survive rebuilds.
 
-  A source install signs the app with a local self-signed identity (created once). Your Screen Recording permission then survives rebuilds.
+</details>
 
-**First run:**
+## 🧰 What's inside
 
-1. The Dashboard opens. Grant **Screen Recording** when macOS asks (System Settings → Privacy & Security → Screen & System Audio Recording).
-2. To give **⌘⇧3 / ⌘⇧4 / ⌘⇧5** to MacPanda, click **Hand to MacPanda** under Dashboard → Screenshot. **Give back to macOS** undoes it.
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>📸 Screenshot Tool</h3>
+      Shottr-style area capture with an annotation editor, OCR that copies text (and QR codes), a one-click color picker, pins, and repeat-last-area. Works across every connected display.
+    </td>
+    <td width="50%" valign="top">
+      <h3>🗂 File Tools</h3>
+      Right-click in Finder: <b>HEIC → PNG in one click</b>, <b>compress</b> images and PDFs under an upload limit (e.g. 500 KB for GST), split CSVs by MB or rows, split/merge ZIPs and PDFs, MP4 → MP3 and more.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <h3>🔗 Link Cleaner</h3>
+      Copy a link, paste it clean. Strips <code>utm_*</code>, <code>gclid</code>, <code>fbclid</code>, YouTube's <code>si</code>, Amazon's <code>ref</code>… while keeping timestamps, search terms and login/verification links intact.
+    </td>
+    <td width="50%" valign="top">
+      <h3>🔋 Battery</h3>
+      Hold your MacBook at <b>50, 60, 70, 80… %</b> and run from the adapter. 80%+ uses macOS's own limit; lower limits use a tiny optional helper. Health, cycles and adapter info at a glance.
+    </td>
+  </tr>
+</table>
 
-Requirements: macOS 14 Sonoma or later, on Apple silicon or Intel. OCR uses Apple's newer document-reading engine on macOS 26 and later, and the classic Vision text engine on older versions.
+<p align="center">
+  <img src="docs/images/dashboard-home.png" alt="MacPanda Dashboard" width="74%">
+  &nbsp;
+  <img src="docs/images/menubar-panel.png" alt="Menu-bar panel" width="22%">
+</p>
+<p align="center"><sub>The Dashboard (switch tools on and off, map shortcuts) and the 🐼 menu-bar panel (your pinned tools, one click away).</sub></p>
 
 ---
 
-## Screenshot tool
+## 📸 Screenshot Tool
 
-| Shortcut | Action |
+| Shortcut | What it does |
 |---|---|
-| **⌘⇧3** | Area capture → editor (crop, annotate, copy, save) |
-| **⌘⇧2** | OCR: select an area and the text (and any QR or barcode) is copied |
-| **⌘⇧1** | Color picker: click a pixel and its hex code is copied |
-| **⌘⇧4** | Full-screen capture → editor |
+| **⌘⇧3** | Select an area, or click a window → editor (crop, annotate, copy, save, pin) |
+| **⌘⇧2** | Select an area → its **text** (and any QR / barcode) is copied |
+| **⌘⇧1** | Click any pixel → its **hex color** is copied |
+| **⌘⇧4** | Full screen of the display under the pointer → editor |
 | **⌘⇧5** | Repeat the last area |
 
-All shortcuts can be remapped in **Dashboard → Screenshot**. A conflict with macOS or another app is flagged next to the shortcut.
+Every shortcut can be remapped in the Dashboard. The setup assistant offers to hand ⌘⇧3/4/5 over from macOS (one click to give them back).
 
-**Selection overlay:**
+<p align="center"><img src="docs/images/editor.png" alt="Shottr-style editor" width="90%"></p>
 
-- Crosshair with a magnifier and a live pixel size readout.
-- Click a window to capture just that window.
-- `Space` + drag moves the selection; `Return` takes the full screen.
-- `Esc` cancels.
+- **Editor:** Copy · Save · Pin, a backdrop menu, arrow, rectangle, text, step counter, pen, pixelate/blur, ruler, plus crop, oval, highlighter, spotlight, magnifier and color picker under `•••`. Pixel color under the cursor (`Tab` copies it), image size and zoom in the toolbar.
+- **Multi-display:** all displays freeze together, so you select on whichever one you like. The crosshair, loupe and keyboard focus follow the pointer between displays. The editor opens on the display you captured, and plugging or unplugging a display cancels a selection cleanly.
+- **OCR:** Apple's document-reading engine on macOS 26+ (paragraph-aware), the classic Vision engine on older versions. Small text is upscaled first for accuracy.
 
-**Editor (Shottr-style toolbar):**
+## 🗂 File Tools
 
-- **Output buttons:** Copy · Save · Pin, plus a backdrop menu.
-- **Tools:**
-  - Select, Arrow, Rectangle, Text, Step counter, Pen, Pixelate/Blur and Measure.
-  - More in the `•••` menu: Crop, Line, Oval, Highlighter, Blur, Eraser, Spotlight, Magnifier and Color Picker.
-- **Style popover:** 8 colors, three stroke widths, and fill.
-- **Status readouts:** hovered pixel color (`Tab` copies it), image size, zoom, OCR, and a drag-out handle that drops the image into any app.
-- **Keys:**
-  - `⌘C` copy, `⌘S` save to Downloads, `⇧⌘S` save as.
-  - `⌘Z` / `⇧⌘Z` undo/redo, `⇧⌘C` copy text (OCR), `⌘P` pin.
-  - Single-letter keys switch tools (for example `A` arrow, `R` rectangle, `T` text, `P` pen).
-  - `Esc` closes the editor.
+Right-click files or folders in Finder → **Quick Actions**:
 
-After a capture, MacPanda can copy, save, open the editor, or any combination; you choose in the Dashboard. Images are saved to `~/Downloads` by default.
+| Action | |
+|---|---|
+| **Convert to PNG with MacPanda** | One click, no window. HEIC / WebP / TIFF → PNG next to the original, and Finder selects the result. |
+| **Compress with MacPanda** | One click, no window. Images & PDFs shrink under your size limit (500 KB by default). |
+| **Convert & Split with MacPanda** | The full window: photos start on *Convert to PNG*, PNGs and PDFs on *Compress*. Press ⏎. |
 
-## File Tools (Finder right-click)
-
-Right-click one or many files or folders in Finder → **Quick Actions / Services**:
-
-- **Convert to PNG with MacPanda**: one click, no window. HEIC, WebP, TIFF and other images become PNGs next to the originals.
-- **Compress with MacPanda**: one click, no window. Images and PDFs are shrunk under your size limit (500 KB by default).
-- **Convert & Split with MacPanda**: opens the File Tools window with every action. Photos start on *Convert to PNG*, PNGs and PDFs start on *Compress to size*. Press Return to run.
-
-When a run finishes, Finder comes forward with the new files selected.
-
-**Compress to size** has presets for common upload limits: 100 KB, 200 KB, 500 KB (GST registration documents), 1 MB, 2 MB, 5 MB (GST refund documents) and 10 MB, or any custom size. Limits count 1 KB as 1,000 bytes, so files fit portals that count either way.
-
-- **Images:** the highest JPEG quality that fits is chosen; if even low quality is too big, the image is scaled down just enough. Location and other metadata are removed. "Keep original format" keeps PNGs as PNG, which can only shrink by resizing.
-- **PDFs:** first re-saved with optimised images so the text stays selectable. If that isn't enough, pages are rebuilt as JPEG images at falling resolution until the file fits.
-
-You can also drag files onto the File Tools window, or set a shortcut that acts on the current Finder selection.
+<p align="center"><img src="docs/images/file-tools-heic.png" alt="File Tools window" width="46%"></p>
 
 | Group | Actions |
 |---|---|
-| **Compress** | Images and PDFs under a size limit (see above) |
-| **Convert** | Video/audio → MP3 · M4A · WAV; video → MP4 (H.264) · HEVC · GIF; images → JPG · PNG · HEIC, resize; images → PDF; PDF → PNG pages |
-| **Split** | CSV by size (MB) or by rows, with the header repeated in every part and quoted fields kept intact · text/log by size or lines · PDF by pages · folder/ZIP into several ZIPs of at most N MB · split ZIP volumes (`.z01`…) · raw byte chunks (`.001`, `.002`, …) |
-| **Merge & join** | PDFs → one PDF · CSVs → one CSV, with the header kept once · `.001`… chunks → the original file |
-| **Archive** | Compress to ZIP · extract ZIP/TAR/GZ/BZ2 |
+| **Convert** | Images → PNG · JPEG · HEIC, resize · images → one PDF · PDF → PNG pages · video/audio → MP3 · M4A · WAV · video → MP4 · HEVC · GIF |
+| **Compress** | Images and PDFs under **100 KB · 200 KB · 500 KB (GST registration) · 1 MB · 2 MB · 5 MB (GST refunds) · 10 MB** or any size. Best quality that fits; location metadata removed. |
+| **Split** | CSV by MB or rows (header in every part, quoted newlines safe) · text by size/lines · PDF every N pages · folder/ZIP into ZIPs ≤ N MB · ZIP volumes · raw `.001` parts |
+| **Merge** | PDFs · CSVs (header once) · `.001` parts → original |
+| **Archive** | ZIP · extract ZIP/TAR/GZ/BZ2/XZ |
 
-Engines:
+Measured on an M2 Pro MacBook Pro: HEIC → PNG in **0.3 s**, an 11 MB PNG photo → **490 KB** in **0.4 s**. Multi-GB CSVs stream in 4 MB chunks. Media uses Apple's encoders; MP3/GIF/WAV use [ffmpeg](https://ffmpeg.org) (one-click install from the Dashboard).
 
-- Apple frameworks: AVFoundation, ImageIO and PDFKit.
-- [ffmpeg](https://ffmpeg.org) for MP3, WAV and GIF. If ffmpeg isn't installed, the Dashboard offers a one-click `brew install ffmpeg`.
-- Large CSV and text files are streamed in 4 MB chunks, so memory stays flat on multi-GB files.
+## 🔗 Link Cleaner
 
-## Battery
+Off by default; switch it on in the setup assistant, the Dashboard or the menu-bar panel. Then just copy links as usual.
 
-Shows charge, whether the Mac is charging or running straight from the adapter, maximum capacity vs. new, cycle count, adapter wattage, and the charge limit macOS is holding.
+| You copy | You paste |
+|---|---|
+| `shop.example.com/dashboard?gclid=Cj0K&gad_source=1&srsltid=AfmB&tab=billing` | `shop.example.com/dashboard?tab=billing` |
+| `youtube.com/watch?v=dQw4w9WgXcQ&t=42s&si=AbCdEf&pp=ygUF` | `youtube.com/watch?v=dQw4w9WgXcQ&t=42s` |
+| `google.com/url?url=https://news.site/story?utm_source=x…` | `news.site/story` |
+| `amazon.in/Apple-MacBook/dp/B0CX23V2ZK/ref=sr_1_3?crid=…&th=1` | `amazon.in/dp/B0CX23V2ZK?th=1` |
+| `app.example.com/verify?token=eyJ…&email=a@b.com&utm_campaign=welcome` | `app.example.com/verify?token=eyJ…&email=a@b.com` |
+| `bucket.s3.amazonaws.com/f.pdf?X-Amz-Signature=…` | *unchanged: signed links are never touched* |
 
-To keep a mostly-plugged-in MacBook at 80%, use the charge limit built into **macOS 26.4 and later** (System Settings → Battery → ⓘ next to Charging, 80–100%). The Battery page links straight to it. When the limit is reached, the Mac stops charging and runs from the adapter. MacPanda only reads battery data; it doesn't write to the battery controller.
+How it stays safe:
 
-## Automation (URL scheme)
+1. **Only known trackers go.** About 60 names are removed everywhere (`utm_*`, `gclid`, `fbclid`, `msclkid`, `mc_cid`, `_hsenc`, `mkt_tok`, `srsltid`…), plus per-site rules for YouTube, X, Instagram, Spotify, LinkedIn, Facebook, Reddit, TikTok, AliExpress, eBay and Bing. Any parameter it doesn't recognise is kept.
+2. **Signed links** (pre-signed downloads, signed verification emails) are left exactly as copied.
+3. **Login, reset and invite links** keep their `token`, `code`, `state`, `oobCode` and so on.
+4. **Password-manager copies** are ignored, as is any domain you exclude.
+5. **Undo:** click the notice to get the original link back.
+
+It checks one number every 0.4 s and reads the clipboard only when it changes. <a href="docs/images/link-cleaner.png">Screenshot</a>.
+
+## 🔋 Battery
+
+| Limit | How it's held | Needs |
+|---|---|---|
+| **80, 85, 90, 95 %** | macOS's own Charge Limit (macOS 26.4+). Charging stops at the limit and the Mac runs from the adapter. | Nothing. No password, nothing installed. |
+| **50, 60, 70 %** | The optional **MacPanda Battery Helper**, a ~120 KB background service, installed once with your admin password. | Removable any time; removing it restores normal charging. |
+| **Off** | Factory charging to 100%. | |
+
+The helper picks the best method the Mac's firmware allows:
+
+- **Charge pause:** charging stops at the limit while the Mac stays on the adapter.
+- **Firmware limit:** the firmware enforces the limit itself.
+- **Adapter mode:** on macOS 27, where Apple locked the charge keys, the Mac switches to battery at the limit and back to the adapter 3% lower.
+
+Safety rules:
+
+- The adapter is always restored before sleep, at 10% battery, and when the helper stops.
+- macOS's own 80% limit stays on as a backstop.
+- The real controller state is re-checked every 30 s.
+
+<p align="center"><img src="docs/images/battery.png" alt="Battery page" width="74%"></p>
+
+## 🚀 Setup assistant & permissions
+
+<p align="center">
+  <img src="docs/images/setup-welcome.png" alt="Setup: choose tools" width="48%">
+  <img src="docs/images/setup-permissions.png" alt="Setup: permissions with live status" width="48%">
+</p>
+
+The first launch walks you through five steps: tools → permissions → shortcuts → battery → done. Each permission row **turns green by itself** as soon as macOS confirms it. If Screen Recording needs a restart, MacPanda relaunches straight back to the same step.
+
+| Permission | Why | When |
+|---|---|---|
+| Screen Recording | See the screen when you press a capture shortcut | Screenshot Tool on |
+| Automation → Finder | Read the Finder selection for the optional File Tools shortcut | Optional |
+| Administrator (once) | Install the Battery Helper | Only for limits below 80% |
+
+MacPanda never asks for Accessibility, Full Disk Access, Input Monitoring, camera or microphone. Reopen the assistant any time from Dashboard → General, or with `open macpanda://setup`.
+
+## 🤖 Automation
 
 ```bash
 open "macpanda://area"          # also: fullscreen, text, color, repeat, delayed, last
-open "macpanda://files?path=/Users/me/Downloads/big.csv"
-open "macpanda://finder"        # File Tools on the current Finder selection
 open "macpanda://png?path=/Users/me/Desktop/IMG_0001.heic"
 open "macpanda://compress?path=/Users/me/Desktop/scan.pdf"
+open "macpanda://files?path=/Users/me/Downloads/big.csv"
 open "macpanda://panel"         # the menu-bar panel
-open "macpanda://dashboard/screenshot"
+open "macpanda://dashboard/battery"
+open "macpanda://setup"
 ```
+
+Works from Raycast, Alfred, Shortcuts, Stream Deck or any script.
 
 ---
 
-## Development
+## 🛠 Development
 
 ```bash
 make dev        # debug build, run in the terminal with logs
-make test       # headless self-test: capture/editor/OCR/file tools/memory → build/selftest/
+make test       # headless self-test: capture, editor, OCR, every file action, compression,
+                #   Link Cleaner (17 real-world links), battery-helper logic, UI snapshots
 make install    # build, sign, install to /Applications, launch
 make release    # build/MacPanda.zip + build/MacPanda.dmg
-make uninstall  # remove the app and its settings, and give ⌘⇧3/4/5 back to macOS
 ```
 
-- **Stack:** Swift + AppKit, built with Swift Package Manager. No Xcode project and no third-party dependencies.
-- **Hotkeys:** Carbon `RegisterEventHotKey`, so no Accessibility permission is needed.
+- **Stack:** Swift + AppKit via Swift Package Manager. No Xcode project and no third-party dependencies.
+- **Hotkeys:** Carbon (no Accessibility permission needed).
 - **Capture:** ScreenCaptureKit.
 - **Logs:** `/usr/bin/log stream --predicate 'subsystem == "com.macpanda.app"'`.
 
 ```
-Sources/MacPanda/
-  App/          app delegate, modules, shortcuts, hotkeys, prefs, system shortcut toggling
-  Battery/      battery status (IOKit) and macOS charge-limit reading
-  Dashboard/    the Dashboard window and its pages
-  UI/           small AppKit kit (cards, tiles, toggles, shortcut recorder) and the menu-bar panel
-  Screenshot/   capture, overlay, OCR, output, editor (canvas, annotations, renderer)
-  FileTools/    action catalog, job implementations, compression, the File Tools panel
-  SelfTest.swift
+Sources/
+├─ MacPanda/                 the menu-bar app
+│  ├─ App/                   launch, modules, shortcuts & hotkeys, prefs, macOS shortcut hand-over
+│  ├─ Setup/                 setup assistant + live permission checks
+│  ├─ Dashboard/             Dashboard window and its pages
+│  ├─ UI/                    AppKit kit (cards, tiles, recorder), menu-bar panel, multi-display placement
+│  ├─ Screenshot/            capture, multi-display overlay, OCR, output, Editor/
+│  ├─ FileTools/             action catalog, jobs, compression, File Tools window
+│  ├─ LinkCleaner/           rules (pure, tested) + clipboard watcher
+│  ├─ Battery/               status (IOKit) + charge limit (macOS limit & helper install)
+│  └─ SelfTest.swift
+├─ MacPandaBatteryHelper/    optional root daemon for limits below 80%
+└─ CSMC/                     tiny C client for the battery controller (SMC)
 ```
 
-**Adding a new tool:** add a case to `ModuleID` (App/Modules.swift), its actions to `Action` (App/Shortcuts.swift), and a Dashboard page. The module switch, shortcut registration and menu-bar section come for free.
+**Adding a tool:**
 
-**Releases:** pushing a `v*` tag makes the [workflow](.github/workflows/release.yml) build a universal binary (arm64 + x86_64), run the self-test, and attach `MacPanda.zip` and `MacPanda.dmg` to a GitHub Release. To give release builds a stable signature, set the repository secrets `MACPANDA_P12_BASE64` and `MACPANDA_P12_PASSWORD`. Without them, builds are signed ad hoc.
+1. Add a case to `ModuleID` (App/Modules.swift).
+2. Add its shortcuts to `Action` (App/Shortcuts.swift), if any.
+3. Add a page in `DashboardPages`.
+
+The module switch, hotkey registration, menu-bar section and setup toggle come for free.
+
+**Releases:** pushing a `v*` tag makes the [workflow](.github/workflows/release.yml) build a universal app (arm64 + x86_64), run the self-test and attach the ZIP and DMG to a GitHub Release.
+
+## ❓ FAQ
+
+<details><summary><b>macOS asks for Screen Recording again after an update</b></summary>
+Release builds are signed ad hoc, so macOS treats each one as new. Install from source (or set the signing secrets in the workflow) for a stable identity.
+</details>
+<details><summary><b>The Finder actions don't show up</b></summary>
+Dashboard → File Tools → <i>Refresh Finder menu</i>, then relaunch Finder (⌥-right-click Finder in the Dock → Relaunch). They live under <b>Quick Actions</b> in the right-click menu.
+</details>
+<details><summary><b>How do I remove the Battery Helper?</b></summary>
+Dashboard → Battery → <i>Remove…</i> It stops, restores normal charging and deletes itself. <code>./uninstall.sh</code> also removes it.
+</details>
 
 ## Uninstall
 

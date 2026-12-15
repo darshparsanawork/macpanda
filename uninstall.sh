@@ -11,6 +11,18 @@ for d in "/Applications" "$HOME/Applications"; do
   [[ -d "$d/$APP.app" ]] && rm -rf "$d/$APP.app" && echo "✓ Removed $d/$APP.app"
 done
 
+# Battery Helper (only present if you set a limit below 80%): stop it (it restores normal
+# charging as it exits) and remove it. Needs your admin password.
+if [[ -f /Library/LaunchDaemons/com.macpanda.battery-helper.plist ]]; then
+  echo "Removing the Battery Helper (macOS will ask for your password)…"
+  sudo launchctl bootout system/com.macpanda.battery-helper 2>/dev/null || true
+  sudo /Library/PrivilegedHelperTools/com.macpanda.battery-helper --restore >/dev/null 2>&1 || true
+  sudo rm -f /Library/LaunchDaemons/com.macpanda.battery-helper.plist /Library/PrivilegedHelperTools/com.macpanda.battery-helper \
+    "/Library/Application Support/MacPanda/battery-helper.json"
+  echo "✓ Battery Helper removed, normal charging restored"
+fi
+rm -rf /Users/Shared/MacPanda 2>/dev/null || true
+
 # Restore macOS's own screenshot shortcuts (MacPanda may have taken them over).
 for e in "28 51 20 1179648" "29 51 20 1441792" "30 52 21 1179648" "31 52 21 1441792" "184 53 23 1179648"; do
   set -- $e

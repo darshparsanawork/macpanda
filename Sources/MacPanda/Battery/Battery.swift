@@ -55,13 +55,18 @@ struct BatteryStatus {
     }
 }
 
+@MainActor
 enum Battery {
     /// Deep link to System Settings → Battery.
     static let settingsURL = URL(string: "x-apple.systempreferences:com.apple.Battery-Settings.extension")!
 
-    static var hasBattery: Bool { read() != nil }
+    static let hasBattery: Bool = {
+        let s = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
+        defer { if s != 0 { IOObjectRelease(s) } }
+        return s != 0
+    }()
 
-    static func duration(_ minutes: Int) -> String {
+    nonisolated static func duration(_ minutes: Int) -> String {
         minutes >= 60 ? "\(minutes / 60) h \(minutes % 60) min" : "\(minutes) min"
     }
 
@@ -96,7 +101,8 @@ enum Battery {
         if let m = int("AvgTimeToFull") ?? int("TimeRemaining"), s.isCharging { s.minutesToFull = m }
         if let m = int("AvgTimeToEmpty"), !s.onAdapter { s.minutesToEmpty = m }
         s.notChargingReason = int("NotChargingReason", in: charger)
-        s.chargeLimit = chargeLimit()
+        // MacPanda's own limit (helper or macOS manual limit) wins; otherwise whatever macOS is holding.
+        s.chargeLimit = ChargeLimit.effective ?? chargeLimit()
         return s
     }
 

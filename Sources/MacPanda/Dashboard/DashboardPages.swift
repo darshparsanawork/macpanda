@@ -73,9 +73,10 @@ enum DashboardPages {
     }
 
     private static func permissionBanner() -> Card? {
-        guard Modules.isEnabled(.screenshot), !CGPreflightScreenCaptureAccess() else { return nil }
-        return banner("The Screenshot Tool needs Screen Recording permission (one time).", symbol: "lock.shield",
-                      tint: .systemOrange, button: "Grant…") { ScreenshotTool.shared.showPermissionHelp() }
+        let missing = Permissions.items().filter { $0.required && ($0.status == .missing || $0.status == .needsRelaunch) }
+        guard !missing.isEmpty else { return nil }
+        return banner("Finish setup: " + missing.map(\.title).joined(separator: ", ") + ".", symbol: "lock.shield",
+                      tint: .systemOrange, button: "Open setup…") { Setup.show(at: .permissions) }
     }
 
     // MARK: Home
@@ -88,16 +89,18 @@ enum DashboardPages {
         let cards = ModuleID.allCases.filter(\.isAvailable).map { m -> NSView in
             let c = Card()
             c.translatesAutoresizingMaskIntoConstraints = false
-            c.widthAnchor.constraint(equalToConstant: 206).isActive = true
+            c.widthAnchor.constraint(equalToConstant: 316).isActive = true
             let sw = Kit.toggle(Modules.isEnabled(m)) { on in Modules.setEnabled(m, on) }
             c.add(Kit.hstack([IconBadge(symbol: m.symbol, tint: m.tint, size: 40), Kit.spacer(), sw]))
             c.add(Kit.label(m.name, size: 15, weight: .semibold))
-            c.add(Kit.wrapping(m.tagline, size: 12, width: 170))
+            c.add(Kit.wrapping(m.tagline, size: 12, width: 280))
             c.add(Kit.button(m == .battery ? "Details" : "Settings", symbol: "slider.horizontal.3") { navigate(m.page) })
             return c
         }
         views.append(Kit.label("Tools", size: 15, weight: .semibold))
-        views.append(Kit.hstack(cards, spacing: 16, align: .top))
+        for row in stride(from: 0, to: cards.count, by: 2) {
+            views.append(Kit.hstack(Array(cards[row..<min(row + 2, cards.count)]), spacing: 16, align: .top))
+        }
 
         var quick: [Action] = []
         if Modules.isEnabled(.screenshot) { quick += [.area, .fullscreen, .text, .colorPicker] }
@@ -284,6 +287,67 @@ enum DashboardPages {
         return page(views)
     }
 
+    // MARK: Link Cleaner
+
+    static func linkCleaner() -> NSView {
+        var views: [NSView] = [moduleHeader(.linkCleaner)]
+        guard Modules.isEnabled(.linkCleaner) else {
+            views.append(Kit.wrapping("Link Cleaner is off. Switch it on above and every link you copy comes back without tracking tags: utm_source, gclid, fbclid, YouTube's si, Amazon's ref… while timestamps, search terms and login links keep working.", size: 13, width: 640))
+            views.append(linkExamplesCard())
+            return page(views)
+        }
+
+        let stats = Card()
+        stats.add(Kit.hstack([
+            Kit.symbol("sparkles", size: 22, color: ModuleID.linkCleaner.tint),
+            Kit.label("\(Prefs.linkCleanerCount)", size: 26, weight: .bold),
+            Kit.label("links cleaned", color: .secondaryLabelColor),
+            Kit.spacer(),
+            Kit.label("\(Prefs.linkCleanerRemoved)", size: 26, weight: .bold),
+            Kit.label("trackers removed", color: .secondaryLabelColor),
+        ], spacing: 8))
+        views.append(stats)
+
+        // Try it
+        let tryCard = Card(title: "Try it", subtitle: "Paste any link to see what Link Cleaner would do. Nothing is copied.")
+        let result = Kit.wrapping("", size: 12, color: .labelColor, width: 600)
+        result.isSelectable = true
+        let field = Kit.text("", placeholder: "https://example.com/page?utm_source=newsletter&gclid=…", width: 600) { s in
+            guard let r = LinkRules.clean(s) else { result.stringValue = s.isEmpty ? "" : "Not a single web link: left alone."; return }
+            if r.protected { result.stringValue = "🔒 Signed link: left exactly as copied so it keeps working." + (r.unwrappedFrom != nil ? "\n→ \(r.cleaned)" : "") }
+            else if !r.changed { result.stringValue = "✓ Already clean." }
+            else { result.stringValue = "→ \(r.cleaned)\nRemoved: \(r.removed.joined(separator: ", "))" }
+        }
+        tryCard.add(field)
+        tryCard.add(result)
+        views.append(tryCard)
+
+        let opts = Card(title: "Options")
+        opts.add(SettingRow("Show a notice when a link is cleaned", detail: "Click the notice to undo and get the original link back",
+                            control: Kit.toggle(Prefs.linkCleanerToast) { Prefs.linkCleanerToast = $0 }))
+        opts.add(SettingRow("Never change links on", detail: "Comma-separated domains, e.g. mycompany.com, intranet.local",
+                            control: Kit.text(Prefs.linkCleanerSkipDomains.joined(separator: ", "), placeholder: "example.com", width: 240) {
+                                Prefs.linkCleanerSkipDomains = $0.split(separator: ",").map(String.init)
+                            }))
+        views.append(opts)
+        views.append(linkExamplesCard())
+        return page(views)
+    }
+
+    private static func linkExamplesCard() -> Card {
+        let c = Card(title: "What it removes, and what it keeps")
+        let rows: [(String, String, String)] = [
+            ("xmark.circle", "Removed everywhere", "utm_*, gclid, gbraid, fbclid, msclkid, ttclid, igsh, mc_cid, _hsenc, mkt_tok, srsltid and ~60 more"),
+            ("play.rectangle", "YouTube", "Keeps v, t (timestamp), list, index · removes si, pp, feature"),
+            ("magnifyingglass", "Google Search", "Keeps the query (q) and filters · removes ei, ved, oq, gs_lp, sxsrf…"),
+            ("cart", "Amazon", "Product links shrink to amazon…/dp/ASIN, keeping the size/colour you picked"),
+            ("arrow.uturn.right", "Redirect wrappers", "google.com/url, l.facebook.com, out.reddit.com, YouTube & LinkedIn redirects → the real page"),
+            ("lock.shield", "Never touched", "Signed links (downloads, verification emails) and every parameter it doesn't know, so login, reset and invite links keep working"),
+        ]
+        for (sym, t, d) in rows { c.add(SettingRow(t, detail: d, symbol: sym, control: NSView())) }
+        return c
+    }
+
     // MARK: Battery
 
     static func battery() -> NSView {
@@ -310,18 +374,88 @@ enum DashboardPages {
         if let t = b.temperatureC { health.add(SettingRow("Temperature", symbol: "thermometer.medium", control: Kit.label(String(format: "%.1f °C", t), weight: .semibold))) }
         views.append(health)
 
-        let limit = Card(title: "Charge limit", subtitle: "Keeping a battery that is always plugged in at around 80% instead of 100% slows its wear. Once the limit is reached, your Mac stops charging and runs straight from the adapter.")
-        if let l = b.chargeLimit {
-            limit.add(SettingRow("macOS is holding the charge at", symbol: "battery.75percent", control: Kit.label("\(l)%", weight: .semibold)))
-        } else {
-            limit.add(SettingRow("No charge limit active", detail: "The battery charges to 100%", symbol: "battery.100percent", control: NSView()))
-        }
-        limit.add(SettingRow("Change the limit (80–100%)", detail: "System Settings → Battery → ⓘ next to Charging. Built into macOS 26.4 and later.",
-                             control: Kit.button("Open Battery Settings", symbol: "gearshape", prominent: true) { NSWorkspace.shared.open(Battery.settingsURL) }))
-        views.append(limit)
-        views.append(Kit.wrapping("MacPanda only reads battery information. Limits below 80% or forcing adapter-only power need low-level hardware access with an admin helper, so they're not included.",
-                                  size: 11.5, color: .tertiaryLabelColor, width: 640))
+        views.append(chargeLimitCard(b))
         return page(views)
+    }
+
+    /// Charge-limit presets, what each one does on this Mac, and the optional helper.
+    private static func chargeLimitCard(_ b: BatteryStatus) -> Card {
+        let card = Card(title: "Charge limit",
+                        subtitle: "A MacBook that's mostly plugged in lasts longer kept at 50–80% instead of 100%. At the limit your Mac stops charging and runs from the adapter.")
+        let presets = ChargeLimit.presets
+        let chosen = ChargeLimit.chosen
+        let seg = ClosureSegmented(labels: presets.map { $0 == 100 ? "Off" : "\($0)%" },
+                                   selected: presets.firstIndex(of: chosen) ?? presets.count - 1) { i in
+            setChargeLimit(presets[i])
+        }
+        card.add(seg)
+        seg.widthAnchor.constraint(equalTo: card.stack.widthAnchor, constant: -36).isActive = true
+
+        // What's happening now, in plain words.
+        let effective = ChargeLimit.effective
+        let now: String
+        if let e = effective, e < 100 {
+            now = e >= 80 ? "macOS stops charging at \(e)% (built into macOS, no helper needed)." : ChargeLimit.Helper.describe(limit: e)
+        } else if let l = b.chargeLimit, l < 100 {
+            now = "No limit set. macOS's Optimized Charging is holding at \(l)% for now and will still charge to 100% when it expects you to unplug."
+        } else {
+            now = "No limit: the battery charges to 100%."
+        }
+        card.add(SettingRow("Now", detail: now, symbol: "info.circle", control: NSView()))
+
+        // Helper (only needed below 80%).
+        let cap = ChargeLimit.Helper.capability
+        if ChargeLimit.Helper.isInstalled {
+            let st = ChargeLimit.HelperStatus.read()
+            var detail = "Mode: \(cap) · running"
+            if let st {
+                detail = "Mode: \(st.backend)" + (st.adapterCut ? " · on battery (adapter paused)" : st.chargingInhibited ? " · charging paused" : " · normal")
+                if let u = st.updated { detail += " · checked \(RelativeDateTimeFormatter().localizedString(for: u, relativeTo: Date()))" }
+            }
+            card.add(SettingRow("Battery Helper installed", detail: detail, symbol: "checkmark.seal.fill",
+                                control: Kit.button("Remove…") {
+                                    if case let .failure(e) = ChargeLimit.Helper.uninstall() { Toast.show("Not removed", symbol: "xmark.octagon", detail: e.localizedDescription) }
+                                    if ChargeLimit.chosen < 80 { _ = ChargeLimit.apply(80) }
+                                    NotificationCenter.default.post(name: ChargeLimit.didChange, object: nil)
+                                }))
+        } else if cap != "none" {
+            card.add(SettingRow("Limits below 80% need the Battery Helper",
+                                detail: "A small background helper, installed once with your admin password. Removable any time; it restores normal charging when removed.",
+                                symbol: "lock.shield", control: Kit.button("Install…") { installHelperThen(nil) }))
+        } else {
+            card.add(SettingRow("Limits below 80% aren't available on this Mac", detail: "Its battery controller doesn't expose the needed switch.",
+                                symbol: "exclamationmark.circle", control: NSView()))
+        }
+        return card
+    }
+
+    static func setChargeLimit(_ n: Int) {
+        switch ChargeLimit.apply(n) {
+        case let .done(msg): Toast.show(n >= 100 ? "Charge limit off" : "Charge limit \(n)%", symbol: "battery.75percent", detail: msg, duration: 3.5)
+        case .needsHelper: installHelperThen(n)
+        case let .failed(msg): Toast.show("Couldn't set the limit", symbol: "xmark.octagon", detail: msg, duration: 4)
+        }
+        NotificationCenter.default.post(name: Modules.didChange, object: nil)
+    }
+
+    /// Explains, installs (admin prompt) and then applies `limit` if given.
+    static func installHelperThen(_ limit: Int?) {
+        let a = NSAlert()
+        a.messageText = limit.map { "Hold the battery at \($0)%?" } ?? "Install the Battery Helper?"
+        a.informativeText = "Below 80% needs MacPanda's Battery Helper, a small background service. macOS will ask for your administrator password once.\n\n"
+            + ChargeLimit.Helper.describe(limit: limit ?? 50)
+            + "\n\nYou can remove it any time from this page; removing it restores normal charging."
+        a.addButton(withTitle: "Install")
+        a.addButton(withTitle: "Cancel")
+        guard a.runModal() == .alertFirstButtonReturn else { NotificationCenter.default.post(name: Modules.didChange, object: nil); return }
+        switch ChargeLimit.Helper.install() {
+        case .success:
+            Toast.show("Battery Helper installed", symbol: "checkmark.seal.fill")
+            if let limit { setChargeLimit(limit) }
+        case let .failure(e):
+            Toast.show("Battery Helper not installed", symbol: "xmark.octagon", detail: e.localizedDescription, duration: 4)
+        }
+        NotificationCenter.default.post(name: Modules.didChange, object: nil)
     }
 
     // MARK: General
@@ -336,6 +470,8 @@ enum DashboardPages {
         c.add(SettingRow("Screen Recording permission", detail: "Needed by the Screenshot Tool", control: perm
             ? Kit.label("✓ Allowed", color: .systemGreen) as NSView
             : Kit.button("Grant…") { ScreenshotTool.shared.showPermissionHelp() }))
+        c.add(SettingRow("Setup assistant", detail: "Tools, permissions, shortcuts and battery, step by step",
+                         control: Kit.button("Open…") { Setup.show(at: .welcome) }))
         c.add(SettingRow("Updates", detail: "New versions are published on GitHub", control: Kit.button("Check on GitHub") {
             NSWorkspace.shared.open(Config.repoURL.appendingPathComponent("releases"))
         }))
@@ -350,6 +486,12 @@ enum DashboardPages {
                 Prefs.menuBarPins = pins
             }))
         }
+        bar.add(SettingRow("Link Cleaner switch", detail: "Turn link cleaning on/off from the panel", symbol: "link",
+                           control: Kit.toggle(pins.contains("linkCleaner")) { on in
+                               var p = Prefs.menuBarPins
+                               if on { if !p.contains("linkCleaner") { p.append("linkCleaner") } } else { p.removeAll { $0 == "linkCleaner" } }
+                               Prefs.menuBarPins = p
+                           }))
         if Modules.isEnabled(.battery) {
             bar.add(SettingRow("Battery status", detail: "Charge, state and limit", symbol: "battery.75percent",
                                control: Kit.toggle(pins.contains("battery")) { on in

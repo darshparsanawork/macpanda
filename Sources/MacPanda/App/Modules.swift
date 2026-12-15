@@ -2,7 +2,7 @@ import AppKit
 
 /// MacPanda is a host for tools ("modules"). Adding a new tool = one entry here + a Dashboard page.
 enum ModuleID: String, CaseIterable, Identifiable {
-    case screenshot, fileTools, battery
+    case screenshot, fileTools, linkCleaner, battery
 
     var id: String { rawValue }
 
@@ -10,6 +10,7 @@ enum ModuleID: String, CaseIterable, Identifiable {
         switch self {
         case .screenshot: "Screenshot Tool"
         case .fileTools: "File Tools"
+        case .linkCleaner: "Link Cleaner"
         case .battery: "Battery"
         }
     }
@@ -18,7 +19,8 @@ enum ModuleID: String, CaseIterable, Identifiable {
         switch self {
         case .screenshot: "Capture, annotate, OCR and pick colors, Shottr-style"
         case .fileTools: "Convert, compress, split and merge files right from Finder"
-        case .battery: "Charge level, health and macOS's charge limit at a glance"
+        case .linkCleaner: "Copy a link, get it back without trackers (utm, gclid, fbclid…)"
+        case .battery: "Charge limit (50–100%), health and charging at a glance"
         }
     }
 
@@ -26,6 +28,7 @@ enum ModuleID: String, CaseIterable, Identifiable {
         switch self {
         case .screenshot: "camera.viewfinder"
         case .fileTools: "doc.on.doc"
+        case .linkCleaner: "link"
         case .battery: "battery.75percent"
         }
     }
@@ -34,6 +37,7 @@ enum ModuleID: String, CaseIterable, Identifiable {
         switch self {
         case .screenshot: NSColor(srgbRed: 0.39, green: 0.40, blue: 0.95, alpha: 1)
         case .fileTools: NSColor(srgbRed: 0.13, green: 0.70, blue: 0.53, alpha: 1)
+        case .linkCleaner: NSColor(srgbRed: 0.20, green: 0.55, blue: 0.98, alpha: 1)
         case .battery: NSColor(srgbRed: 0.96, green: 0.62, blue: 0.10, alpha: 1)
         }
     }
@@ -45,9 +49,13 @@ enum ModuleID: String, CaseIterable, Identifiable {
         switch self {
         case .screenshot: .screenshot
         case .fileTools: .fileTools
+        case .linkCleaner: .linkCleaner
         case .battery: .battery
         }
     }
+
+    /// Tools that start switched off until you turn them on (they act on things you didn't ask for).
+    var enabledByDefault: Bool { self != .linkCleaner }
 
     /// Battery only makes sense on Macs that have one.
     var isAvailable: Bool { self != .battery || Battery.hasBattery }
@@ -58,7 +66,7 @@ enum Modules {
 
     static func isEnabled(_ m: ModuleID) -> Bool {
         guard m.isAvailable else { return false }
-        return UserDefaults.standard.object(forKey: "module.\(m.rawValue).enabled") as? Bool ?? true
+        return UserDefaults.standard.object(forKey: "module.\(m.rawValue).enabled") as? Bool ?? m.enabledByDefault
     }
 
     static func setEnabled(_ m: ModuleID, _ on: Bool) {

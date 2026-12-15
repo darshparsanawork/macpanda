@@ -166,9 +166,7 @@ final class FileToolsPanel: NSWindowController, NSWindowDelegate {
     private func present() {
         guard let window else { return }
         if SelfTest.isRunning { window.setFrameOrigin(NSPoint(x: -30000, y: -30000)); window.orderBack(nil); return }
-        window.center()
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
+        window.presentOnActiveScreen()
     }
 
     func windowWillClose(_ notification: Notification) {
