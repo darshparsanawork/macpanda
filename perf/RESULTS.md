@@ -13,3 +13,15 @@ Measured on the author's MacBook (Apple silicon, macOS 27.0.1). The figures come
 | Short video → MP3/M4A/WAV/GIF/HEVC | < 0.3 s each | `make test` (synthetic clip) |
 
 Known open item: after OCR (Apple's document engine) and media conversions have run in-process, the self-test measured 250–260 MB resident. That is the system models and frameworks staying loaded. A planned change will run OCR in a short-lived helper process so the memory is returned.
+
+## v1.1 (File Tools compression, measured on the same Mac)
+
+| What | Result | Source |
+|---|---|---|
+| HEIC (3000×2250) → PNG, Finder one-click | 0.3 s | installed app log |
+| 11.4 MB PNG photo → under 500 KB JPEG | 0.4 s (490 KB, quality 37%, 2616×1962) | installed app log |
+| 11.4 MB PNG → under 2 MB, keeping PNG | 0.6 s (1.6 MB, 1167×875) | `make test` |
+| 2.9 MB HEIC → under 100 KB | 96 KB JPEG, 1202×902 | `make test` |
+| 7.5 MB image PDF (2 pages of pure noise, worst case) → under 1 MB | 898 KB in 2.9 s | `make test` |
+| Memory: idle → during a quick action → after | 15 MB → 39 MB → 32 MB | app log, `footprint` |
+| Menu-bar panel open | 16 MB | panel footer |

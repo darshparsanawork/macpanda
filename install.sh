@@ -141,8 +141,10 @@ fi
 # Spotlight (⌘Space → MacPanda) and Finder's right-click menu, right away.
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$DEST/$APP.app" >/dev/null 2>&1 || true
 mdimport "$DEST/$APP.app" >/dev/null 2>&1 || true
-defaults write pbs NSServicesStatus -dict-add "$BUNDLE_ID - Convert & Split with MacPanda - openFileTools" \
-  '{ "enabled_context_menu" = 1; "enabled_services_menu" = 1; "presentation_modes" = { ContextMenu = 1; ServicesMenu = 1; }; }' >/dev/null 2>&1 || true
+for svc in "Convert & Split with MacPanda - openFileTools" "Convert to PNG with MacPanda - quickPNG" "Compress with MacPanda - quickCompress"; do
+  defaults write pbs NSServicesStatus -dict-add "$BUNDLE_ID - $svc" \
+    '{ "enabled_context_menu" = 1; "enabled_services_menu" = 1; "presentation_modes" = { ContextMenu = 1; ServicesMenu = 1; }; }' >/dev/null 2>&1 || true
+done
 /System/Library/CoreServices/pbs -update >/dev/null 2>&1 || true
 ok "Installed to $DEST/$APP.app (Spotlight + Finder menu registered)"
 

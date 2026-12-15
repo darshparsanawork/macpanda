@@ -117,6 +117,27 @@ enum Prefs {
         get { d.object(forKey: "mp3Quality") as? Int ?? 1 }
         set { d.set(newValue, forKey: "mp3Quality") }
     }
+    /// "Compress to size" target, in KB (default 500 KB = GST registration upload limit).
+    static var compressTargetKB: Int {
+        get { d.object(forKey: "compressTargetKB") as? Int ?? 500 }
+        set { d.set(max(20, newValue), forKey: "compressTargetKB") }
+    }
+    /// Keep PNG/HEIC instead of converting to JPEG when compressing images.
+    static var compressKeepFormat: Bool {
+        get { d.bool(forKey: "compressKeepFormat") }
+        set { d.set(newValue, forKey: "compressKeepFormat") }
+    }
+    /// Close the File Tools window after a successful run so Finder shows the selected results.
+    static var fileCloseAfterRun: Bool {
+        get { d.object(forKey: "fileCloseAfterRun") as? Bool ?? true }
+        set { d.set(newValue, forKey: "fileCloseAfterRun") }
+    }
+    /// Tools pinned to the menu-bar panel (Action raw values + "battery").
+    static var menuBarPins: [String] {
+        get { d.stringArray(forKey: "menuBarPins") ?? ["area", "text", "colorPicker", "fullscreen", "fileToolsForSelection", "fileToolsWindow", "battery"] }
+        set { d.set(newValue, forKey: "menuBarPins") }
+    }
+
     static var imageMaxSize: Int {
         get { d.object(forKey: "imageMaxSize") as? Int ?? 2048 }
         set { d.set(newValue, forKey: "imageMaxSize") }

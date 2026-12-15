@@ -30,6 +30,20 @@ enum Action: String, CaseIterable, Identifiable {
         }
     }
 
+    /// Short label for tiles.
+    var shortTitle: String {
+        switch self {
+        case .area: "Area"
+        case .fullscreen: "Full Screen"
+        case .text: "Copy Text"
+        case .colorPicker: "Pick Color"
+        case .repeatArea: "Repeat Area"
+        case .delayedArea: "Timer (3s)"
+        case .fileToolsForSelection: "From Finder"
+        case .fileToolsWindow: "File Tools"
+        }
+    }
+
     var subtitle: String {
         switch self {
         case .area: "Select an area (or click a window) → editor"

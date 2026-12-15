@@ -245,6 +245,8 @@ final class Tile: NSControl {
     private var detail: String
     private let tint: NSColor
     private let onPress: @MainActor () -> Void
+    /// Brighter in the menu-bar popover, whose translucent background washes out secondary text.
+    var detailColor: NSColor = .secondaryLabelColor
     private var hovering = false { didSet { needsDisplay = true } }
     private var pressing = false { didSet { needsDisplay = true } }
 
@@ -296,7 +298,7 @@ final class Tile: NSControl {
         ]).draw(in: NSRect(x: 6, y: 50, width: bounds.width - 12, height: 17))
         if !detail.isEmpty {
             NSAttributedString(string: detail, attributes: [
-                .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .medium), .foregroundColor: NSColor.secondaryLabelColor,
+                .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .medium), .foregroundColor: detailColor,
                 .paragraphStyle: para,
             ]).draw(in: NSRect(x: 6, y: 68, width: bounds.width - 12, height: 15))
         }

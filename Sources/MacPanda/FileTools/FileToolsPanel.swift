@@ -30,6 +30,35 @@ final class FileTools {
         FileToolsPanel.show(urls)
     }
 
+    /// Runs one action straight away (Finder quick actions): toast while working,
+    /// then Finder comes forward with the results selected.
+    func quickRun(_ actionID: String, _ urls: [URL]) {
+        Log.event("quick action \(actionID): \(urls.count) item(s)")
+        guard Modules.isEnabled(.fileTools) else { open(urls); return }
+        guard let action = FileAction.all.first(where: { $0.id == actionID }) else { return }
+        let usable = urls.filter { action.kinds.contains(FileKind.of($0)) }
+        guard !usable.isEmpty else {
+            Toast.show("\(action.title) works on \(actionID == "png" ? "images" : "images and PDFs")", symbol: "exclamationmark.triangle", duration: 2.5)
+            return
+        }
+        let what = actionID == "png" ? "Converting to PNG" : "Compressing under \(FileJobs.fmt(Prefs.compressTargetKB * 1000))"
+        Toast.show("\(what)… (\(usable.count) file\(usable.count == 1 ? "" : "s"))", symbol: "hourglass", duration: 60)
+        let t0 = Date()
+        Task {
+            do {
+                let out = try await FileJobs.run(action, inputs: usable, options: JobOptions()) { _, _ in }
+                let secs = String(format: "%.1f", Date().timeIntervalSince(t0))
+                NSWorkspace.shared.activateFileViewerSelecting(out.outputs)
+                let title = out.outputs.count == 1 ? "✓ \(out.outputs[0].lastPathComponent)" : "✓ \(out.outputs.count) files"
+                Toast.show("\(title) · \(secs) s", symbol: "checkmark.circle.fill",
+                           detail: out.notes.prefix(3).joined(separator: "\n").nilIfEmpty, duration: 4)
+                Log.event("quick action \(actionID) done in \(secs) s: \(out.notes.joined(separator: " | "))")
+            } catch {
+                Toast.show("\(action.title) failed", symbol: "xmark.octagon", detail: error.localizedDescription, duration: 5)
+            }
+        }
+    }
+
     /// Reads the current Finder selection (asks once for permission to talk to Finder).
     func openFinderSelection() {
         let script = """
@@ -228,7 +257,9 @@ final class FileToolsPanel: NSWindowController, NSWindowDelegate {
 
     private func setInputs(_ urls: [URL]) {
         var seen = Set<String>()
+        let previous = inputs
         inputs = urls.filter { seen.insert($0.standardizedFileURL.path).inserted }
+        if previous != inputs { selected = nil }   // fresh files → fresh default (PNG for photos)
         lastOutputs = []
         revealButton.isHidden = true
         progress.isHidden = true
@@ -280,7 +311,9 @@ final class FileToolsPanel: NSWindowController, NSWindowDelegate {
     private func rebuildActions() {
         actionList.arrangedSubviews.forEach { $0.removeFromSuperview() }
         actions = FileAction.available(for: inputs)
-        if selected.map({ s in !actions.contains { $0.id == s.id } }) ?? true { selected = actions.first }
+        if selected.map({ s in !actions.contains { $0.id == s.id } }) ?? true {
+            selected = FileAction.defaultAction(for: inputs, among: actions)
+        }
         if inputs.isEmpty {
             actionList.addArrangedSubview(Kit.wrapping("Drag files onto this window, or click Add…", size: 13))
         } else if actions.isEmpty {
@@ -337,6 +370,25 @@ final class FileToolsPanel: NSWindowController, NSWindowDelegate {
             case .mp3Quality:
                 optionsBox.addArrangedSubview(Kit.hstack([Kit.label("Quality"),
                     Kit.popup(["Highest (~245 kbps)", "Standard (~190 kbps)", "Small (~130 kbps)"], selected: options.mp3Quality) { [weak self] in self?.options.mp3Quality = $0 }]))
+            case .targetSize:
+                let presets = CompressPreset.all
+                let idx = presets.firstIndex { $0.kb == options.targetKB }
+                let popup = Kit.popup(presets.map(\.label) + ["Custom…"], selected: idx ?? presets.count) { [weak self] i in
+                    guard let self else { return }
+                    if i < presets.count { self.options.targetKB = presets[i].kb } else if idx != nil { self.options.targetKB = 300 }
+                    self.rebuildOptions()
+                }
+                var row: [NSView] = [Kit.label("Make each file under"), popup]
+                if idx == nil {
+                    row += [Kit.number(Double(options.targetKB), width: 70) { [weak self] in self?.options.targetKB = max(20, Int($0)) },
+                            Kit.label("KB", color: .secondaryLabelColor)]
+                }
+                optionsBox.addArrangedSubview(Kit.hstack(row))
+            case .compressFormat:
+                guard inputs.contains(where: { FileKind.of($0) == .image }) else { continue }
+                optionsBox.addArrangedSubview(Kit.hstack([Kit.label("Images as"),
+                    Kit.popup(["JPEG — smallest, accepted by every portal", "Keep original format (PNG shrinks by resizing)"],
+                              selected: options.keepFormat ? 1 : 0) { [weak self] in self?.options.keepFormat = $0 == 1 }]))
             case .maxImage:
                 optionsBox.addArrangedSubview(Kit.hstack([Kit.label("Longest side"), Kit.number(Double(options.maxImage)) { [weak self] in self?.options.maxImage = Int($0) }, Kit.label("px", color: .secondaryLabelColor)]))
             }
@@ -413,8 +465,16 @@ final class FileToolsPanel: NSWindowController, NSWindowDelegate {
         lastOutputs = outputs
         revealButton.isHidden = outputs.isEmpty
         if ok, !outputs.isEmpty, !SelfTest.isRunning {
+            // Finder comes forward with the new files already selected.
             NSWorkspace.shared.activateFileViewerSelecting(Array(outputs.prefix(200)))
-            window?.makeKeyAndOrderFront(nil)
+            if Prefs.fileCloseAfterRun {
+                let lines = message.split(separator: "\n").map(String.init)
+                Toast.show(lines.first ?? "Done", symbol: "checkmark.circle.fill",
+                           detail: lines.dropFirst().prefix(3).joined(separator: "\n").nilIfEmpty, duration: 3.5)
+                window?.close()
+            } else {
+                window?.makeKeyAndOrderFront(nil)
+            }
         }
         Memory.relieve()
     }
@@ -429,6 +489,7 @@ final class FileToolsPanel: NSWindowController, NSWindowDelegate {
     }
 
     var offeredActionIDs: [String] { actions.map(\.id) }
+    var selectedActionID: String? { selected?.id }
     static func testPanel(_ urls: [URL]) -> FileToolsPanel { let p = FileToolsPanel(inputs: urls); panels.append(p); return p }
     var windowForTesting: NSWindow? { window }
 }
@@ -519,4 +580,8 @@ final class DropView: NSView {
         NSColor.controlAccentColor.setStroke()
         p.stroke()
     }
+}
+
+extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
 }

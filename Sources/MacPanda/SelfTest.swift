@@ -1,4 +1,5 @@
 import AppKit
+import PDFKit
 
 /// `MacPanda --selftest <dir>` — exercises the whole pipeline headlessly (no Screen Recording,
 /// no hotkeys, windows kept off-screen) and writes rendered UI snapshots, exports and a report.
@@ -129,6 +130,22 @@ enum SelfTest {
         }
         Dashboard.close()
 
+        // 6. Menu-bar panel + battery
+        let bar = MenuBarPanel.shared.viewForTesting()
+        let barWin = NSWindow(contentRect: NSRect(origin: NSPoint(x: -30000, y: -30000), size: bar.frame.size),
+                              styleMask: [.borderless], backing: .buffered, defer: false)
+        barWin.contentView = bar
+        barWin.orderBack(nil)
+        pump(0.2)
+        if let img = snapshot(bar) { write(img, "30-menubar-panel.png") }
+        check(bar.frame.width == 348 && bar.frame.height > 150, "menu-bar panel lays out", "\(Int(bar.frame.width))×\(Int(bar.frame.height))")
+        barWin.orderOut(nil)
+        if let b = Battery.read() {
+            check(b.percent >= 0 && b.percent <= 100, "battery reads", "\(b.percent)% · \(b.stateText) · health \(b.healthPercent.map(String.init) ?? "?")% · \(b.cycles ?? 0) cycles · limit \(b.chargeLimit.map { "\($0)%" } ?? "none")")
+        } else {
+            log("SKIP  battery (this Mac has no battery)")
+        }
+
         Task { @MainActor in
             // 6. OCR
             let r = await OCR.recognize(base)
@@ -229,6 +246,8 @@ enum SelfTest {
             .flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any] }?[kCGImagePropertyPixelWidth] as? Int ?? 0
         check(ok15 && !heic.isEmpty && ok16 && smallW == 400, "image → HEIC, resize to 400 px", "width \(smallW)")
 
+        await compressTests(dir, panel)
+
         // Media: make a real 3-second video with a tone, then convert it
         if let ff = FFmpeg.path {
             let video = dir.appendingPathComponent("clip.mp4")
@@ -244,6 +263,92 @@ enum SelfTest {
             log("SKIP  media conversions (ffmpeg not installed)")
         }
         FileToolsPanel.closeAll()
+    }
+
+    /// A photo-like 3000×2250 image (gradient + sensor-style noise): ~20 MB as PNG, like a phone photo.
+    private static func photoLike() -> CGImage? {
+        let w = 3000, h = 2250
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
+              let buf = ctx.data?.bindMemory(to: UInt8.self, capacity: w * h * 4) else { return nil }
+        var seed: UInt32 = 0x9E3779B9
+        for y in 0..<h {
+            for x in 0..<w {
+                seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5
+                let n = Int(seed & 63) - 32
+                let i = (y * w + x) * 4
+                buf[i] = UInt8(clamping: x * 255 / w + n)
+                buf[i + 1] = UInt8(clamping: y * 255 / h + n / 2)
+                buf[i + 2] = UInt8(clamping: 128 + n)
+                buf[i + 3] = 255
+            }
+        }
+        return ctx.makeImage()
+    }
+
+    private static func fileBytes(_ u: URL?) -> Int {
+        u.flatMap { (try? FileManager.default.attributesOfItem(atPath: $0.path)[.size] as? NSNumber)?.intValue } ?? 0
+    }
+
+    private static func compressTests(_ dir: URL, _ panel: ([URL]) -> FileToolsPanel) async {
+        guard let photo = photoLike() else { check(false, "make test photo"); return }
+        let png = dir.appendingPathComponent("photo.png"), heic = dir.appendingPathComponent("IMG_0001.heic")
+        for (url, type, q) in [(png, "public.png", 1.0), (heic, "public.heic", 0.85)] {
+            if let d = CGImageDestinationCreateWithURL(url as CFURL, type as CFString, 1, nil) {
+                CGImageDestinationAddImage(d, photo, [kCGImageDestinationLossyCompressionQuality: q] as CFDictionary)
+                CGImageDestinationFinalize(d)
+            }
+        }
+        let fmt = { (b: Int) in ByteCountFormatter.string(fromByteCount: Int64(b), countStyle: .file) }
+        log("      test photo: PNG \(fmt(fileBytes(png))), HEIC \(fmt(fileBytes(heic)))")
+
+        // Photos start on "Convert to PNG"; PNGs and PDFs start on "Compress".
+        let ph = panel([heic])
+        check(ph.selectedActionID == "png" && ph.offeredActionIDs.first == "png", "HEIC opens with Convert to PNG preselected (top)",
+              ph.offeredActionIDs.prefix(4).joined(separator: ","))
+        check(panel([png]).selectedActionID == "compress", "PNG opens with Compress preselected", panel([png]).selectedActionID ?? "-")
+
+        var t = Date()
+        let (ok1, _, outPNG) = await ph.runForTesting("png", options: JobOptions())
+        let pngW = outPNG.first.flatMap { CGImageSourceCreateWithURL($0 as CFURL, nil) }
+            .flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any] }?[kCGImagePropertyPixelWidth] as? Int ?? 0
+        check(ok1 && outPNG.first?.pathExtension == "png" && pngW == 3000, "HEIC → PNG full resolution",
+              "\(outPNG.first?.lastPathComponent ?? "-") \(fmt(fileBytes(outPNG.first))) in \(String(format: "%.2f", Date().timeIntervalSince(t))) s")
+
+        // 20 MB PNG → under 500 KB (GST registration limit) as JPEG
+        var o = JobOptions(); o.targetKB = 500; o.keepFormat = false
+        t = Date()
+        let (ok2, note2, c1) = await panel([png]).runForTesting("compress", options: o)
+        check(ok2 && fileBytes(c1.first) <= 500_000 && c1.first?.pathExtension == "jpg", "compress PNG photo under 500 KB",
+              "\(note2) · \(String(format: "%.2f", Date().timeIntervalSince(t))) s")
+
+        // Under 2 MB keeping PNG (shrinks by resizing)
+        o.targetKB = 2000; o.keepFormat = true
+        t = Date()
+        let (ok3, note3, c2) = await panel([png]).runForTesting("compress", options: o)
+        check(ok3 && fileBytes(c2.first) <= 2_000_000 && c2.first?.pathExtension == "png", "compress PNG under 2 MB, keep PNG",
+              "\(note3) · \(String(format: "%.2f", Date().timeIntervalSince(t))) s")
+
+        // HEIC → under 100 KB
+        o.targetKB = 100; o.keepFormat = false
+        let (ok4, note4, c3) = await panel([heic]).runForTesting("compress", options: o)
+        check(ok4 && fileBytes(c3.first) <= 100_000, "compress HEIC under 100 KB", note4)
+
+        // Already small → left alone
+        o.targetKB = 10000
+        let (ok5, note5, c4) = await panel([c1.first ?? png]).runForTesting("compress", options: o)
+        check(ok5 && c4.first == c1.first, "already-small file is left as is", note5)
+
+        // Scanned-style PDF (big photo pages) → under 1 MB
+        let (okp, _, pdf) = await panel([png, heic]).runForTesting("img2pdf", options: JobOptions())
+        check(panel(pdf).selectedActionID == "compress", "PDF opens with Compress preselected", panel(pdf).selectedActionID ?? "-")
+        o.targetKB = 1000
+        t = Date()
+        let (ok6, note6, c5) = await panel(pdf).runForTesting("compress", options: o)
+        let pages = c5.first.flatMap { PDFDocument(url: $0) }?.pageCount ?? 0
+        check(okp && ok6 && fileBytes(c5.first) <= 1_000_000 && pages == 2, "compress PDF under 1 MB (\(fmt(fileBytes(pdf.first))) in)",
+              "\(note6) · \(String(format: "%.2f", Date().timeIntervalSince(t))) s")
     }
 
     private static func finish() {

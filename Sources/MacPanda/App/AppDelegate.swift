@@ -14,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         switch action.module {
         case .screenshot: ScreenshotTool.shared.run(action)
         case .fileTools: FileTools.shared.run(action)
+        case .battery: Dashboard.show(.battery)
         }
     }
 
@@ -68,6 +69,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
                 FileTools.shared.open(items.filter { $0.name == "path" }.compactMap { $0.value.map { URL(fileURLWithPath: $0) } })
             case "finder": Self.perform(.fileToolsForSelection)
+            case "panel", "menubar": showMenuBarPanel()
+            case "png", "compress":
+                let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                FileTools.shared.quickRun(cmd, items.filter { $0.name == "path" }.compactMap { $0.value.map { URL(fileURLWithPath: $0) } })
             case "dashboard", "settings":
                 let page = Dashboard.Page(rawValue: String(path.dropFirst())) ?? .home
                 Dashboard.show(page)
@@ -113,11 +118,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem.button {
             button.image = Self.menuBarIcon()
-            button.toolTip = Config.appName
+            button.toolTip = "\(Config.appName) — click for tools, right-click for menu"
+            button.target = self
+            button.action = #selector(statusClicked(_:))
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
-        let menu = NSMenu()
-        menu.delegate = self
-        statusItem.menu = menu
+        classicMenu.delegate = self
+    }
+
+    private let classicMenu = NSMenu()
+
+    /// Left click: the tools panel. Right-click (or ⌃-click): the classic menu.
+    @objc private func statusClicked(_ sender: NSStatusBarButton) {
+        let e = NSApp.currentEvent
+        if e?.type == .rightMouseUp || e?.modifierFlags.contains(.control) == true {
+            MenuBarPanel.shared.close()
+            statusItem.menu = classicMenu
+            sender.performClick(nil)
+            statusItem.menu = nil
+        } else {
+            MenuBarPanel.shared.toggle(from: sender)
+        }
+    }
+
+    /// Opens the panel programmatically (URL scheme, self-test).
+    func showMenuBarPanel() {
+        if let b = statusItem?.button { MenuBarPanel.shared.toggle(from: b) }
     }
 
     /// Panda face template icon drawn in code (crisp at any scale, follows menu bar tint).
@@ -248,11 +274,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 /// Finder right-click → Services / Quick Actions → "Convert & Split with MacPanda".
 /// Declared in Info.plist (NSServices); no app extension needed.
 final class ServiceProvider: NSObject {
+    private func files(_ pboard: NSPasteboard) -> [URL] {
+        (pboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+    }
+
     @objc func openFileTools(_ pboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
-        let urls = (pboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+        let urls = files(pboard)
         MainActor.assumeIsolated {
             Log.event("finder service: \(urls.count) item(s)")
             FileTools.shared.open(urls)
         }
+    }
+
+    /// One click, no window: "Convert to PNG with MacPanda".
+    @objc func quickPNG(_ pboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
+        let urls = files(pboard)
+        MainActor.assumeIsolated { FileTools.shared.quickRun("png", urls) }
+    }
+
+    /// One click, no window: "Compress with MacPanda" (uses the last chosen size limit).
+    @objc func quickCompress(_ pboard: NSPasteboard, userData: String?, error: AutoreleasingUnsafeMutablePointer<NSString?>) {
+        let urls = files(pboard)
+        MainActor.assumeIsolated { FileTools.shared.quickRun("compress", urls) }
     }
 }

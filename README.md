@@ -1,11 +1,12 @@
 # 🐼 MacPanda
 
-A small, free, open-source toolbox for macOS that lives in your menu bar. It has two tools so far:
+A small, free, open-source toolbox for macOS that lives in your menu bar. It has three tools so far:
 
 - **Screenshot**: a Shottr-style capture and annotation tool with an area editor, OCR, a color picker and pinned screenshots.
-- **File Tools**: right-click files or folders in Finder to convert, split, merge or archive them in bulk. Results land next to the originals.
+- **File Tools**: right-click files or folders in Finder to convert (HEIC → PNG in one click), compress under an upload limit, split, merge or archive them in bulk. Results land next to the originals, already selected in Finder.
+- **Battery**: charge, health, cycles and macOS's own charge limit at a glance.
 
-Each tool can be switched on or off from the Dashboard, and every shortcut can be remapped there.
+Click 🐼 in the menu bar for a panel with the tools you pinned; right-click it for the classic menu. Each tool can be switched on or off from the Dashboard, and every shortcut and pinned tile can be changed there.
 
 ---
 
@@ -74,14 +75,24 @@ After a capture, MacPanda can copy, save, open the editor, or any combination; y
 
 ## File Tools (Finder right-click)
 
-1. Select one or many files or folders in Finder.
-2. Right-click → **Quick Actions / Services → Convert & Split with MacPanda**.
-3. Pick an action. Outputs are written next to the originals and revealed in Finder.
+Right-click one or many files or folders in Finder → **Quick Actions / Services**:
+
+- **Convert to PNG with MacPanda**: one click, no window. HEIC, WebP, TIFF and other images become PNGs next to the originals.
+- **Compress with MacPanda**: one click, no window. Images and PDFs are shrunk under your size limit (500 KB by default).
+- **Convert & Split with MacPanda**: opens the File Tools window with every action. Photos start on *Convert to PNG*, PNGs and PDFs start on *Compress to size*. Press Return to run.
+
+When a run finishes, Finder comes forward with the new files selected.
+
+**Compress to size** has presets for common upload limits: 100 KB, 200 KB, 500 KB (GST registration documents), 1 MB, 2 MB, 5 MB (GST refund documents) and 10 MB, or any custom size. Limits count 1 KB as 1,000 bytes, so files fit portals that count either way.
+
+- **Images:** the highest JPEG quality that fits is chosen; if even low quality is too big, the image is scaled down just enough. Location and other metadata are removed. "Keep original format" keeps PNGs as PNG, which can only shrink by resizing.
+- **PDFs:** first re-saved with optimised images so the text stays selectable. If that isn't enough, pages are rebuilt as JPEG images at falling resolution until the file fits.
 
 You can also drag files onto the File Tools window, or set a shortcut that acts on the current Finder selection.
 
 | Group | Actions |
 |---|---|
+| **Compress** | Images and PDFs under a size limit (see above) |
 | **Convert** | Video/audio → MP3 · M4A · WAV; video → MP4 (H.264) · HEVC · GIF; images → JPG · PNG · HEIC, resize; images → PDF; PDF → PNG pages |
 | **Split** | CSV by size (MB) or by rows, with the header repeated in every part and quoted fields kept intact · text/log by size or lines · PDF by pages · folder/ZIP into several ZIPs of at most N MB · split ZIP volumes (`.z01`…) · raw byte chunks (`.001`, `.002`, …) |
 | **Merge & join** | PDFs → one PDF · CSVs → one CSV, with the header kept once · `.001`… chunks → the original file |
@@ -93,12 +104,21 @@ Engines:
 - [ffmpeg](https://ffmpeg.org) for MP3, WAV and GIF. If ffmpeg isn't installed, the Dashboard offers a one-click `brew install ffmpeg`.
 - Large CSV and text files are streamed in 4 MB chunks, so memory stays flat on multi-GB files.
 
+## Battery
+
+Shows charge, whether the Mac is charging or running straight from the adapter, maximum capacity vs. new, cycle count, adapter wattage, and the charge limit macOS is holding.
+
+To keep a mostly-plugged-in MacBook at 80%, use the charge limit built into **macOS 26.4 and later** (System Settings → Battery → ⓘ next to Charging, 80–100%). The Battery page links straight to it. When the limit is reached, the Mac stops charging and runs from the adapter. MacPanda only reads battery data; it doesn't write to the battery controller.
+
 ## Automation (URL scheme)
 
 ```bash
 open "macpanda://area"          # also: fullscreen, text, color, repeat, delayed, last
 open "macpanda://files?path=/Users/me/Downloads/big.csv"
 open "macpanda://finder"        # File Tools on the current Finder selection
+open "macpanda://png?path=/Users/me/Desktop/IMG_0001.heic"
+open "macpanda://compress?path=/Users/me/Desktop/scan.pdf"
+open "macpanda://panel"         # the menu-bar panel
 open "macpanda://dashboard/screenshot"
 ```
 
@@ -122,10 +142,11 @@ make uninstall  # remove the app and its settings, and give ⌘⇧3/4/5 back to 
 ```
 Sources/MacPanda/
   App/          app delegate, modules, shortcuts, hotkeys, prefs, system shortcut toggling
+  Battery/      battery status (IOKit) and macOS charge-limit reading
   Dashboard/    the Dashboard window and its pages
-  UI/           small AppKit kit (cards, tiles, toggles, shortcut recorder)
+  UI/           small AppKit kit (cards, tiles, toggles, shortcut recorder) and the menu-bar panel
   Screenshot/   capture, overlay, OCR, output, editor (canvas, annotations, renderer)
-  FileTools/    action catalog, job implementations, the File Tools panel
+  FileTools/    action catalog, job implementations, compression, the File Tools panel
   SelfTest.swift
 ```
 

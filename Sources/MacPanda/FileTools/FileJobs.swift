@@ -23,6 +23,13 @@ enum FileJobs {
         } else {
             for (i, url) in inputs.enumerated() {
                 try Task.checkCancellation()
+                if action.id == "compress" {
+                    let r = try compress(url, targetBytes: o.targetKB * 1000, keepFormat: o.keepFormat)
+                    outcome.outputs.append(r.url)
+                    outcome.notes.append(r.note)
+                    progress(i, 1)
+                    continue
+                }
                 let urls = try await runOne(action, url, o) { progress(i, $0) }
                 outcome.outputs += urls
                 progress(i, 1)

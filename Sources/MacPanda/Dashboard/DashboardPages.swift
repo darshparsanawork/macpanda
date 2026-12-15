@@ -31,7 +31,7 @@ enum DashboardPages {
 
     private static func tiles(_ actions: [Action]) -> NSView {
         let views = actions.map { a in
-            Tile(symbol: a.symbol, title: a.title.replacingOccurrences(of: "Capture ", with: ""),
+            Tile(symbol: a.symbol, title: a.shortTitle,
                  detail: ShortcutStore.shortcut(for: a)?.display ?? "", tint: a.module == .screenshot ? ModuleID.screenshot.tint : ModuleID.fileTools.tint) {
                 Dashboard.close()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { AppDelegate.perform(a) }
@@ -85,16 +85,15 @@ enum DashboardPages {
         if let b = permissionBanner() { views.append(b) }
         if let b = systemShortcutBanner() { views.append(b) }
 
-        let cards = ModuleID.allCases.map { m -> NSView in
+        let cards = ModuleID.allCases.filter(\.isAvailable).map { m -> NSView in
             let c = Card()
             c.translatesAutoresizingMaskIntoConstraints = false
-            c.widthAnchor.constraint(equalToConstant: 310).isActive = true
+            c.widthAnchor.constraint(equalToConstant: 206).isActive = true
             let sw = Kit.toggle(Modules.isEnabled(m)) { on in Modules.setEnabled(m, on) }
             c.add(Kit.hstack([IconBadge(symbol: m.symbol, tint: m.tint, size: 40), Kit.spacer(), sw]))
             c.add(Kit.label(m.name, size: 15, weight: .semibold))
-            c.add(Kit.wrapping(m.tagline, size: 12, width: 270))
-            let page: Dashboard.Page = m == .screenshot ? .screenshot : .fileTools
-            c.add(Kit.button("Settings & shortcuts", symbol: "slider.horizontal.3") { navigate(page) })
+            c.add(Kit.wrapping(m.tagline, size: 12, width: 170))
+            c.add(Kit.button(m == .battery ? "Details" : "Settings", symbol: "slider.horizontal.3") { navigate(m.page) })
             return c
         }
         views.append(Kit.label("Tools", size: 15, weight: .semibold))
@@ -214,7 +213,8 @@ enum DashboardPages {
         let steps = [
             ("1.circle.fill", "In Finder, select one or more files or folders."),
             ("2.circle.fill", "Right-click → Quick Actions (or Services) → Convert & Split with MacPanda."),
-            ("3.circle.fill", "Pick what to do. Results appear right next to the originals and are selected in Finder."),
+            ("3.circle.fill", "Pick what to do (photos start on Convert to PNG). Results appear next to the originals, already selected in Finder."),
+            ("bolt.circle.fill", "Faster: right-click → Convert to PNG with MacPanda, or Compress with MacPanda. One click, no window."),
         ]
         for (sym, text) in steps {
             how.add(Kit.hstack([Kit.symbol(sym, size: 16, color: ModuleID.fileTools.tint), Kit.wrapping(text, size: 12.5, color: .labelColor, width: 540)], spacing: 10))
@@ -249,6 +249,16 @@ enum DashboardPages {
         defaults.add(SettingRow("Rows per CSV part", control: Kit.number(Double(Prefs.splitRows), width: 90) { Prefs.splitRows = Int($0) }))
         defaults.add(SettingRow("Pages per PDF part", control: Kit.number(Double(Prefs.splitPages)) { Prefs.splitPages = Int($0) }))
         defaults.add(SettingRow("MP3 quality", control: Kit.popup(["Highest (~245 kbps)", "Standard (~190 kbps)", "Small (~130 kbps)"], selected: Prefs.mp3Quality) { Prefs.mp3Quality = $0 }))
+        let presets = CompressPreset.all
+        defaults.add(SettingRow("Compress to size", detail: "Used by \"Compress with MacPanda\" in Finder",
+                                control: Kit.popup(presets.map(\.label) + (presets.contains { $0.kb == Prefs.compressTargetKB } ? [] : ["\(Prefs.compressTargetKB) KB"]),
+                                                   selected: presets.firstIndex { $0.kb == Prefs.compressTargetKB } ?? presets.count) { i in
+                                                       if i < presets.count { Prefs.compressTargetKB = presets[i].kb }
+                                                   }))
+        defaults.add(SettingRow("Compressed images as", control: Kit.popup(["JPEG (smallest)", "Keep original format"],
+                                                                         selected: Prefs.compressKeepFormat ? 1 : 0) { Prefs.compressKeepFormat = $0 == 1 }))
+        defaults.add(SettingRow("After a run", detail: "Close the window and show the results selected in Finder",
+                                control: Kit.toggle(Prefs.fileCloseAfterRun) { Prefs.fileCloseAfterRun = $0 }))
         defaults.add(SettingRow("Resize images to", control: Kit.hstack([Kit.number(Double(Prefs.imageMaxSize)) { Prefs.imageMaxSize = Int($0) }, Kit.label("px", color: .secondaryLabelColor)])))
         views.append(defaults)
 
@@ -274,6 +284,46 @@ enum DashboardPages {
         return page(views)
     }
 
+    // MARK: Battery
+
+    static func battery() -> NSView {
+        var views: [NSView] = [moduleHeader(.battery)]
+        guard Modules.isEnabled(.battery), let b = Battery.read() else {
+            views.append(Kit.wrapping("The Battery tool is off. Switch it on above to see charge, health and your charge limit here and in the menu bar.", size: 13))
+            return page(views)
+        }
+        let now = Card(title: "Right now")
+        let big = Kit.label("\(b.percent)%", size: 40, weight: .bold)
+        let state = Kit.wrapping(b.stateText, size: 13, color: .labelColor, width: 420)
+        now.add(Kit.hstack([Kit.symbol(b.symbol, size: 34, color: ModuleID.battery.tint), big, state], spacing: 14))
+        if let w = b.adapterWatts, b.onAdapter {
+            now.add(SettingRow("Power adapter", detail: b.adapterName, symbol: "powerplug", control: Kit.label("\(w) W", weight: .medium)))
+        }
+        views.append(now)
+
+        let health = Card(title: "Health")
+        if let h = b.healthPercent {
+            health.add(SettingRow("Maximum capacity", detail: "Compared with when it was new\(b.maxMAh.map { " · \($0) of \(b.designMAh ?? 0) mAh" } ?? "")",
+                                  symbol: "heart", control: Kit.label("\(h)%", weight: .semibold)))
+        }
+        if let c = b.cycles { health.add(SettingRow("Charge cycles", symbol: "arrow.triangle.2.circlepath", control: Kit.label("\(c)", weight: .semibold))) }
+        if let t = b.temperatureC { health.add(SettingRow("Temperature", symbol: "thermometer.medium", control: Kit.label(String(format: "%.1f °C", t), weight: .semibold))) }
+        views.append(health)
+
+        let limit = Card(title: "Charge limit", subtitle: "Keeping a battery that is always plugged in at around 80% instead of 100% slows its wear. Once the limit is reached, your Mac stops charging and runs straight from the adapter.")
+        if let l = b.chargeLimit {
+            limit.add(SettingRow("macOS is holding the charge at", symbol: "battery.75percent", control: Kit.label("\(l)%", weight: .semibold)))
+        } else {
+            limit.add(SettingRow("No charge limit active", detail: "The battery charges to 100%", symbol: "battery.100percent", control: NSView()))
+        }
+        limit.add(SettingRow("Change the limit (80–100%)", detail: "System Settings → Battery → ⓘ next to Charging. Built into macOS 26.4 and later.",
+                             control: Kit.button("Open Battery Settings", symbol: "gearshape", prominent: true) { NSWorkspace.shared.open(Battery.settingsURL) }))
+        views.append(limit)
+        views.append(Kit.wrapping("MacPanda only reads battery information. Limits below 80% or forcing adapter-only power need low-level hardware access with an admin helper, so they're not included.",
+                                  size: 11.5, color: .tertiaryLabelColor, width: 640))
+        return page(views)
+    }
+
     // MARK: General
 
     static func general() -> NSView {
@@ -290,6 +340,25 @@ enum DashboardPages {
             NSWorkspace.shared.open(Config.repoURL.appendingPathComponent("releases"))
         }))
         views.append(c)
+
+        let bar = Card(title: "Menu bar panel", subtitle: "Choose what appears when you click the 🐼 in the menu bar.")
+        var pins = Prefs.menuBarPins
+        for a in Action.allCases where Modules.isEnabled(a.module) {
+            bar.add(SettingRow(a.title, detail: a.module.name, symbol: a.symbol, control: Kit.toggle(pins.contains(a.rawValue)) { on in
+                pins = Prefs.menuBarPins
+                if on { if !pins.contains(a.rawValue) { pins.append(a.rawValue) } } else { pins.removeAll { $0 == a.rawValue } }
+                Prefs.menuBarPins = pins
+            }))
+        }
+        if Modules.isEnabled(.battery) {
+            bar.add(SettingRow("Battery status", detail: "Charge, state and limit", symbol: "battery.75percent",
+                               control: Kit.toggle(pins.contains("battery")) { on in
+                                   var p = Prefs.menuBarPins
+                                   if on { if !p.contains("battery") { p.append("battery") } } else { p.removeAll { $0 == "battery" } }
+                                   Prefs.menuBarPins = p
+                               }))
+        }
+        views.append(bar)
 
         let danger = Card(title: "Reset")
         danger.add(SettingRow("Reset all settings and shortcuts", control: Kit.button("Reset…") {

@@ -53,8 +53,12 @@ struct JobOptions {
     var splitByRows = false
     var mp3Quality = Prefs.mp3Quality
     var maxImage = Prefs.imageMaxSize
+    var targetKB = Prefs.compressTargetKB
+    var keepFormat = Prefs.compressKeepFormat
 
     func remember() {
+        Prefs.compressTargetKB = targetKB
+        Prefs.compressKeepFormat = keepFormat
         Prefs.splitSizeMB = sizeMB
         Prefs.splitRows = rows
         Prefs.splitPages = pages
@@ -63,11 +67,24 @@ struct JobOptions {
     }
 }
 
-enum OptionKind { case sizeMB, sizeOrRows, pages, mp3Quality, maxImage }
+enum OptionKind { case sizeMB, sizeOrRows, pages, mp3Quality, maxImage, targetSize, compressFormat }
+
+/// Upload-size presets for "Compress to size". Values in KB.
+enum CompressPreset {
+    static let all: [(kb: Int, label: String)] = [
+        (100, "100 KB · photos & signatures"),
+        (200, "200 KB"),
+        (500, "500 KB · GST registration documents"),
+        (1000, "1 MB · most portals"),
+        (2000, "2 MB"),
+        (5000, "5 MB · GST refund documents"),
+        (10000, "10 MB · email-friendly"),
+    ]
+}
 
 /// One thing File Tools can do. `together` actions consume all inputs at once (merge, zip, …).
 struct FileAction: Identifiable {
-    enum Group: String, CaseIterable { case convert = "Convert", split = "Split", merge = "Merge & Join", archive = "Archive" }
+    enum Group: String, CaseIterable { case convert = "Convert", compress = "Compress", split = "Split", merge = "Merge & Join", archive = "Archive" }
 
     let id: String
     let group: Group
@@ -102,10 +119,10 @@ struct FileAction: Identifiable {
         FileAction(id: "gif", group: .convert, title: "Convert to GIF", subtitle: "12 fps, up to 720 px wide",
                    symbol: "photo.stack", kinds: [.video], needsFFmpeg: true, outExt: "gif"),
         // Convert — images & PDF
+        FileAction(id: "png", group: .convert, title: "Convert to PNG", subtitle: "Lossless · works everywhere (HEIC, WebP, TIFF → PNG)",
+                   symbol: "photo", kinds: [.image], outExt: "png"),
         FileAction(id: "jpg", group: .convert, title: "Convert to JPEG", subtitle: "Smaller photos",
                    symbol: "photo", kinds: [.image], outExt: "jpg"),
-        FileAction(id: "png", group: .convert, title: "Convert to PNG", subtitle: "Lossless",
-                   symbol: "photo", kinds: [.image], outExt: "png"),
         FileAction(id: "heic", group: .convert, title: "Convert to HEIC", subtitle: "Apple's small, high-quality format",
                    symbol: "photo", kinds: [.image], outExt: "heic"),
         FileAction(id: "resize", group: .convert, title: "Resize images", subtitle: "Fit within a maximum size",
@@ -114,6 +131,11 @@ struct FileAction: Identifiable {
                    symbol: "doc.richtext", kinds: [.image], together: true, outExt: "pdf"),
         FileAction(id: "pdf2png", group: .convert, title: "PDF pages to PNG", subtitle: "One image per page, 2× resolution",
                    symbol: "doc.viewfinder", kinds: [.pdf], outExt: "png"),
+        // Compress
+        FileAction(id: "compress", group: .compress, title: "Compress to size",
+                   subtitle: "Shrink images & PDFs under an upload limit (GST, forms, email)",
+                   symbol: "arrow.down.right.and.arrow.up.left.circle", kinds: [.image, .pdf],
+                   options: [.targetSize, .compressFormat]),
         // Split
         FileAction(id: "csvsplit", group: .split, title: "Split CSV", subtitle: "By size or rows · header kept in every part",
                    symbol: "tablecells", kinds: [.csv], options: [.sizeOrRows], outExt: nil),
@@ -149,6 +171,19 @@ struct FileAction: Identifiable {
     static func available(for urls: [URL]) -> [FileAction] {
         let kinds = urls.map(FileKind.of)
         return all.filter { $0.applies(to: kinds) }
+    }
+
+    /// What's preselected when files arrive: PNG for photos (HEIC etc.), Compress for files
+    /// that are already PNG/JPEG-ish or PDFs, otherwise the first offered action.
+    static func defaultAction(for urls: [URL], among offered: [FileAction]) -> FileAction? {
+        func pick(_ id: String) -> FileAction? { offered.first { $0.id == id } }
+        let kinds = Set(urls.map(FileKind.of))
+        if kinds == [.image] {
+            let allPNG = urls.allSatisfy { $0.pathExtension.lowercased() == "png" }
+            return (allPNG ? pick("compress") : pick("png")) ?? offered.first
+        }
+        if kinds == [.pdf], urls.count == 1 { return pick("compress") ?? offered.first }
+        return offered.first
     }
 }
 

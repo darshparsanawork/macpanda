@@ -6,13 +6,14 @@ import ServiceManagement
 @MainActor
 final class Dashboard: NSWindowController, NSWindowDelegate {
     enum Page: String, CaseIterable {
-        case home, screenshot, fileTools = "filetools", general, about
+        case home, screenshot, fileTools = "filetools", battery, general, about
 
         var title: String {
             switch self {
             case .home: "Home"
             case .screenshot: ModuleID.screenshot.name
             case .fileTools: ModuleID.fileTools.name
+            case .battery: ModuleID.battery.name
             case .general: "General"
             case .about: "About"
             }
@@ -23,6 +24,7 @@ final class Dashboard: NSWindowController, NSWindowDelegate {
             case .home: "square.grid.2x2"
             case .screenshot: ModuleID.screenshot.symbol
             case .fileTools: ModuleID.fileTools.symbol
+            case .battery: ModuleID.battery.symbol
             case .general: "gearshape"
             case .about: "info.circle"
             }
@@ -112,8 +114,12 @@ final class Dashboard: NSWindowController, NSWindowDelegate {
         addSection("TOOLS")
         add(.screenshot)
         add(.fileTools)
+        if ModuleID.battery.isAvailable { add(.battery) }
         let soon = Kit.label("More tools coming", size: 11, color: .tertiaryLabelColor)
-        sidebar.addArrangedSubview(Kit.hstack([NSView(frame: NSRect(x: 0, y: 0, width: 6, height: 1)), soon]))
+        let soonRow = Kit.hstack([NSView(frame: NSRect(x: 0, y: 0, width: 6, height: 1)), soon, Kit.spacer()])
+        sidebar.addArrangedSubview(soonRow)
+        soonRow.widthAnchor.constraint(equalTo: sidebar.widthAnchor).isActive = true
+        sidebar.setCustomSpacing(18, after: soonRow)
         addSection("APP")
         add(.general)
         add(.about)
@@ -148,8 +154,9 @@ final class Dashboard: NSWindowController, NSWindowDelegate {
 
     private func addSection(_ s: String) {
         let l = Kit.label(s, size: 10.5, weight: .semibold, color: .tertiaryLabelColor)
-        let wrap = Kit.hstack([NSView(frame: NSRect(x: 0, y: 0, width: 4, height: 1)), l])
+        let wrap = Kit.hstack([NSView(frame: NSRect(x: 0, y: 0, width: 4, height: 1)), l, Kit.spacer()])
         sidebar.addArrangedSubview(wrap)
+        wrap.widthAnchor.constraint(equalTo: sidebar.widthAnchor).isActive = true
         sidebar.setCustomSpacing(4, after: wrap)
     }
 
@@ -157,7 +164,7 @@ final class Dashboard: NSWindowController, NSWindowDelegate {
         let item = SidebarItem(page: p) { [weak self] in self?.select(p) }
         sidebarItems[p] = item
         sidebar.addArrangedSubview(item)
-        if p == .home || p == .fileTools { sidebar.setCustomSpacing(16, after: item) }
+        if p == .home { sidebar.setCustomSpacing(16, after: item) }
     }
 
     func select(_ p: Page) {
@@ -169,14 +176,13 @@ final class Dashboard: NSWindowController, NSWindowDelegate {
 
     private func reload() {
         pageDoc.subviews.forEach { $0.removeFromSuperview() }
-        for (m, p) in [(ModuleID.screenshot, Page.screenshot), (.fileTools, .fileTools)] {
-            sidebarItems[p]?.dimmed = !Modules.isEnabled(m)
-        }
+        for m in ModuleID.allCases { sidebarItems[m.page]?.dimmed = !Modules.isEnabled(m) }
         let content: NSView
         switch page {
         case .home: content = DashboardPages.home(navigate: { [weak self] in self?.select($0) })
         case .screenshot: content = DashboardPages.screenshot()
         case .fileTools: content = DashboardPages.fileTools()
+        case .battery: content = DashboardPages.battery()
         case .general: content = DashboardPages.general()
         case .about: content = DashboardPages.about()
         }
