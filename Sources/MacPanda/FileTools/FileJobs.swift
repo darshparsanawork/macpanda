@@ -17,7 +17,11 @@ enum FileJobs {
 
     static func run(_ action: FileAction, inputs: [URL], options o: JobOptions,
                     progress: @escaping ItemProgress) async throws -> Outcome {
-        if action.together { return try await runTogether(action, inputs, o) { progress(0, $0) } }
+        if action.together {
+            let out = try await runTogether(action, inputs, o) { progress(0, $0) }
+            releaseNames(out.outputs)
+            return out
+        }
         // Several files run side by side: as many as the work allows (encoders and disks have limits).
         let width = min(inputs.count, parallelism(for: action))
         var results = [Outcome?](repeating: nil, count: inputs.count)
@@ -47,7 +51,9 @@ enum FileJobs {
             }
         }
         // Keep outputs in the order the files were given.
-        return results.compactMap { $0 }.reduce(into: Outcome()) { $0.outputs += $1.outputs; $0.notes += $1.notes }
+        let out = results.compactMap { $0 }.reduce(into: Outcome()) { $0.outputs += $1.outputs; $0.notes += $1.notes }
+        releaseNames(out.outputs)
+        return out
     }
 
     /// How many files of one action to process at once.
@@ -91,15 +97,7 @@ enum FileJobs {
             let preset = [AVAssetExportPresetHighestQuality, AVAssetExportPreset1920x1080, AVAssetExportPreset1280x720][min(max(o.quality, 0), 2)]
             return [try await export(src, ext: "mp4", preset: preset, type: .mp4, p)]
         case "hevc":
-            let q = min(max(o.quality, 0), 2)
-            if q == 2, FFmpeg.isAvailable {
-                // Smallest: HEVC on the Mac's hardware encoder at 720p.
-                return [try await ffmpeg(src, ext: "mp4", suffix: " (compressed)",
-                                         ["-vf", "scale='min(1280,iw)':-2", "-c:v", "hevc_videotoolbox", "-q:v", "50", "-tag:v", "hvc1",
-                                          "-c:a", "aac_at", "-b:a", "128k", "-movflags", "+faststart"], p)]
-            }
-            let preset = [AVAssetExportPresetHEVCHighestQuality, AVAssetExportPresetHEVC1920x1080, AVAssetExportPreset1280x720][q]
-            return [try await export(src, ext: "mp4", suffix: " (compressed)", preset: preset, type: .mp4, p)]
+            return [try await compressVideo(src, quality: min(max(o.quality, 0), 2), p)]
         case "jpg", "png", "heic":
             return [try convertImage(src, toExt: a.id, maxPixels: nil, quality: o.quality)]
         case "resize":
@@ -143,21 +141,29 @@ enum FileJobs {
     }
 
     /// Names handed out but not written yet (files run in parallel, so two jobs could pick the same name).
-    nonisolated(unsafe) private static var reserved = Set<String>()
+    /// Entries expire after a few minutes and are dropped when a job finishes (the files exist by then).
+    nonisolated(unsafe) private static var reserved: [String: Date] = [:]
     private static let reserveLock = NSLock()
+
+    static func releaseNames(_ urls: [URL]) {
+        reserveLock.lock(); defer { reserveLock.unlock() }
+        for u in urls { reserved.removeValue(forKey: u.path) }
+    }
 
     static func unique(_ url: URL) -> URL {
         reserveLock.lock(); defer { reserveLock.unlock() }
+        let now = Date()
+        reserved = reserved.filter { now.timeIntervalSince($0.value) < 600 }
         let fm = FileManager.default
-        func taken(_ u: URL) -> Bool { fm.fileExists(atPath: u.path) || reserved.contains(u.path) }
-        guard taken(url) else { reserved.insert(url.path); return url }
+        func taken(_ u: URL) -> Bool { fm.fileExists(atPath: u.path) || reserved[u.path] != nil }
+        guard taken(url) else { reserved[url.path] = now; return url }
         let dir = url.deletingLastPathComponent()
         let ext = url.pathExtension
         let base = url.deletingPathExtension().lastPathComponent
         for n in 2... {
             let name = ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)"
             let candidate = dir.appendingPathComponent(name)
-            if !taken(candidate) { reserved.insert(candidate.path); return candidate }
+            if !taken(candidate) { reserved[candidate.path] = now; return candidate }
         }
         return url
     }
@@ -199,6 +205,39 @@ enum FileJobs {
             throw FileToolsError.message(msg.trimmingCharacters(in: .whitespacesAndNewlines))
         }
         return dst
+    }
+
+    /// "Compress video": HEVC on the Mac's hardware encoder, at a bitrate derived from the source so the
+    /// result is always clearly smaller. Best keeps the size (≈60% of the bitrate), Balanced caps at 1080p
+    /// (≈40%), Smallest at 720p (≈25%). Without ffmpeg, Apple's presets are used and a result that isn't
+    /// smaller is discarded.
+    private static func compressVideo(_ src: URL, quality q: Int, _ p: @escaping @Sendable (Double) -> Void) async throws -> URL {
+        let asset = AVURLAsset(url: src)
+        let track = try? await asset.loadTracks(withMediaType: .video).first
+        let rate = Double((try? await track?.load(.estimatedDataRate)) ?? 0)        // bits per second
+        let size = (try? await track?.load(.naturalSize)) ?? .zero
+        let longSide = max(abs(size.width), abs(size.height))
+        let srcBytes = Self.size(src)
+        if FFmpeg.isAvailable, rate > 0 {
+            let maxSide: CGFloat = [longSide, 1920, 1280][q]
+            let scale = longSide > maxSide ? maxSide / longSide : 1
+            let pixels = Double(size.width * size.height * scale * scale)
+            // Ceiling per quality for this many pixels (≈ 8 / 4 / 1.6 Mbps at 1080p), and never above the share of the source.
+            let ceiling = pixels / (1920 * 1080) * [8_000_000, 4_000_000, 1_600_000][q]
+            let target = max(300_000, min(rate * [0.6, 0.4, 0.25][q], ceiling))
+            var args = ["-map", "0:v:0", "-map", "0:a:0?", "-c:v", "hevc_videotoolbox", "-b:v", "\(Int(target))",
+                        "-maxrate", "\(Int(target * 1.5))", "-bufsize", "\(Int(target * 2))", "-tag:v", "hvc1",
+                        "-c:a", "aac_at", "-b:a", q == 2 ? "96k" : "160k", "-movflags", "+faststart"]
+            if scale < 1 { args = ["-vf", "scale='min(\(Int(maxSide)),iw)':'min(\(Int(maxSide)),ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"] + args }
+            return try await ffmpeg(src, ext: "mp4", suffix: " (compressed)", args, p)
+        }
+        let preset = [AVAssetExportPresetHEVCHighestQuality, AVAssetExportPresetHEVC1920x1080, AVAssetExportPreset1280x720][q]
+        let out = try await export(src, ext: "mp4", suffix: " (compressed)", preset: preset, type: .mp4, p)
+        if Self.size(out) >= srcBytes {
+            try? FileManager.default.removeItem(at: out)
+            throw FileToolsError.message("\(src.lastPathComponent) is already well compressed; try Smallest, or install ffmpeg for finer control.")
+        }
+        return out
     }
 
     private static func mediaDuration(_ src: URL) async -> Double {

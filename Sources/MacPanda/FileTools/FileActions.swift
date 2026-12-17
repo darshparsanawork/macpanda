@@ -182,7 +182,7 @@ struct FileAction: Identifiable {
         case "mp3": ["~245 kbps", "~190 kbps", "~130 kbps"]
         case "m4a": FFmpeg.isAvailable ? ["AAC 256 kbps", "AAC 192 kbps", "AAC 128 kbps"] : nil
         case "mp4": ["H.264 · original size", "H.264 · up to 1080p", "H.264 · up to 720p"]
-        case "hevc": ["HEVC · original size", "HEVC · up to 1080p", "Up to 720p · smallest"]
+        case "hevc": ["Same size · sharpest", "Up to 1080p · much smaller", "Up to 720p · smallest"]
         case "gif": ["720 px · 15 fps", "540 px · 12 fps", "400 px · 10 fps"]
         case "jpg": ["92% · near-lossless", "82% · balanced", "65% · smallest"]
         case "heic": ["85%", "75%", "60% · smallest"]
