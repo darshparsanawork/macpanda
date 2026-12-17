@@ -18,7 +18,7 @@ final class LinkCleaner {
 
     /// Called by `PasteboardMonitor` for each new clipboard content. Returns true if it rewrote the clipboard.
     func process(_ pb: NSPasteboard) -> Bool {
-        guard isEnabled, !PasteboardMonitor.isPrivate(pb) else { return false }
+        guard isEnabled, !PasteboardMonitor.isPassword(pb), !PasteboardMonitor.isTransient(pb) else { return false }
         guard let text = pb.string(forType: .string), text.count < 8192,
               let r = LinkRules.clean(text), r.changed else { return false }
         if let host = URL(string: r.cleaned)?.host?.lowercased(),

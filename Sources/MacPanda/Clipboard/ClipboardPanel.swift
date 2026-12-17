@@ -42,6 +42,7 @@ final class ClipboardPanel: NSObject, NSWindowDelegate, NSTableViewDataSource, N
     private var keyMonitor: Any?
     private var modalOpen = false
     private var changeObserver: NSObjectProtocol?
+    private var openGeneration = 0
 
     var isVisible: Bool { panel?.isVisible ?? false }
 
@@ -65,7 +66,9 @@ final class ClipboardPanel: NSObject, NSWindowDelegate, NSTableViewDataSource, N
         panel.setFrame(NSRect(x: v.midX - size.width / 2, y: v.maxY - size.height - v.height * 0.14,
                               width: size.width, height: size.height), display: false)
         if SelfTest.isRunning { panel.setFrameOrigin(NSPoint(x: -30000, y: -30000)); panel.orderBack(nil); return }
+        openGeneration += 1
         panel.makeKeyAndOrderFront(nil)
+        Motion.popIn(panel, rise: 8, duration: 0.16)
         panel.makeFirstResponder(search)
         installKeyMonitor()
         changeObserver = NotificationCenter.default.addObserver(forName: ClipStore.didChange, object: nil, queue: .main) { _ in
@@ -76,7 +79,10 @@ final class ClipboardPanel: NSObject, NSWindowDelegate, NSTableViewDataSource, N
 
     func close() {
         aiTask?.cancel()
-        panel?.orderOut(nil)
+        let gen = openGeneration
+        Motion.fadeOut(panel, duration: 0.1) { [weak self] in
+            if self?.openGeneration == gen { self?.panel?.orderOut(nil) }
+        }
         if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
         keyMonitor = nil
         if let changeObserver { NotificationCenter.default.removeObserver(changeObserver) }
@@ -91,6 +97,19 @@ final class ClipboardPanel: NSObject, NSWindowDelegate, NSTableViewDataSource, N
 
     /// Test hook: the panel's content view.
     var viewForTesting: NSView? { panel?.contentView }
+
+    // MARK: Demo hooks (README recordings)
+    func demoType(_ q: String) {
+        search.stringValue = q
+        if let ed = search.currentEditor() { ed.selectedRange = NSRange(location: (q as NSString).length, length: 0) }
+        reload()
+    }
+    func demoMove(_ delta: Int) { move(delta) }
+    func demoAction(_ a: ItemAction) { perform(a) }
+    func demoTab(_ t: Tab) { setTab(t) }
+    func demoSelect(where match: (Clip) -> Bool) {
+        if let i = rows.firstIndex(where: { if case let .clip(c) = $0 { return match(c) }; return false }) { select(i) }
+    }
 
     // MARK: Layout
 
@@ -383,6 +402,8 @@ final class ClipboardPanel: NSObject, NSWindowDelegate, NSTableViewDataSource, N
         return 48
     }
 
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { HoverRowView() }
+
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
         if case .header = rows[row] { return false }
         return true
@@ -493,6 +514,10 @@ final class ClipboardPanel: NSObject, NSWindowDelegate, NSTableViewDataSource, N
             Toast.show("Copied", symbol: "doc.on.clipboard", duration: 1.2)
         case .pin:
             ClipStore.shared.setPinned(c.id, !c.pinned)
+            reload(keepSelection: true)
+            if table.selectedRow >= 0, let rv = table.rowView(atRow: table.selectedRow, makeIfNecessary: false) {
+                Motion.pulse(rv, color: ModuleID.clipboard.tint)
+            }
         case .pinUp: ClipStore.shared.movePin(c.id, by: -1)
         case .pinDown: ClipStore.shared.movePin(c.id, by: 1)
         case .delete:
@@ -530,6 +555,32 @@ final class ClipboardPanel: NSObject, NSWindowDelegate, NSTableViewDataSource, N
             Toast.show("Text from image copied", symbol: "text.viewfinder", duration: 1.4)
         }
     }
+}
+
+/// List row with a soft rounded hover and a tinted selection.
+final class HoverRowView: NSTableRowView {
+    private var hovering = false { didSet { if hovering != oldValue { needsDisplay = true } } }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+    }
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+    override func prepareForReuse() { super.prepareForReuse(); hovering = false }
+    override func drawBackground(in dirtyRect: NSRect) {
+        guard hovering, !isSelected else { return }
+        NSColor.labelColor.withAlphaComponent(0.05).setFill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 1), xRadius: 8, yRadius: 8).fill()
+    }
+    override func drawSelection(in dirtyRect: NSRect) {
+        let tint = ModuleID.clipboard.tint
+        (isEmphasized ? tint.withAlphaComponent(0.22) : NSColor.labelColor.withAlphaComponent(0.09)).setFill()
+        let r = NSBezierPath(roundedRect: bounds.insetBy(dx: 4, dy: 1), xRadius: 8, yRadius: 8)
+        r.fill()
+        if isEmphasized { tint.withAlphaComponent(0.45).setStroke(); r.lineWidth = 1; r.stroke() }
+    }
+    override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
 }
 
 /// Borderless panel that can still take keyboard focus (for the search field).
@@ -614,7 +665,7 @@ final class ClipRowView: NSTableCellView {
         case .text: if c.text.count > 140 { meta.append("\(c.text.count) chars") }
         default: break
         }
-        if c.sensitive { meta.append("hidden") }
+        if c.sensitive { meta.append("password") }
         subtitle.stringValue = meta.joined(separator: " · ")
         trailing.stringValue = quickIndex.map { "⌘\($0)" } ?? ""
         pin.isHidden = !c.pinned

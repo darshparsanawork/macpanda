@@ -171,6 +171,7 @@ final class Dashboard: NSWindowController, NSWindowDelegate {
         page = p
         for (k, v) in sidebarItems { v.isSelectedItem = k == p }
         reload()
+        if let content = pageDoc.subviews.first { Motion.reveal(content, offset: 10) }
         scroll.contentView.scroll(to: .zero)
     }
 

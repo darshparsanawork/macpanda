@@ -183,7 +183,7 @@ final class MiniClipRow: NSControl {
         translatesAutoresizingMaskIntoConstraints = false
         heightAnchor.constraint(equalToConstant: 26).isActive = true
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
-        toolTip = clip.sensitive ? "Hidden (looks like a secret)" : String(clip.text.prefix(300))
+        toolTip = clip.sensitive && Prefs.clipboardHidePasswords ? "Password (hidden on screen)" : String(clip.text.prefix(300))
         setAccessibilityRole(.button); setAccessibilityLabel("Copy \(clip.safeTitle)")
     }
     required init?(coder: NSCoder) { fatalError() }
@@ -193,7 +193,7 @@ final class MiniClipRow: NSControl {
             NSColor.labelColor.withAlphaComponent(0.08).setFill()
             NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
         }
-        let sym = clip.pinned ? "pin.fill" : clip.kind.symbol
+        let sym = clip.pinned ? "pin.fill" : clip.sensitive ? "key.fill" : clip.kind.symbol
         if let img = NSImage(systemSymbolName: sym, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 11, weight: .medium)
             .applying(.init(paletteColors: [clip.pinned ? ModuleID.clipboard.tint : (clip.kind.tint == .secondaryLabelColor ? .secondaryLabelColor : clip.kind.tint)]))) {
             img.draw(in: NSRect(x: 6 + (14 - img.size.width) / 2, y: (bounds.height - img.size.height) / 2, width: img.size.width, height: img.size.height))

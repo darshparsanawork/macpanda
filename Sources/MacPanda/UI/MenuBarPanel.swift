@@ -109,7 +109,7 @@ final class MenuBarPanel: NSObject, NSPopoverDelegate {
         let footer = Kit.hstack([
             linkButton("Customize…") { [weak self] in self?.close(); Dashboard.show(.menuBar) },
             Kit.spacer(),
-            Kit.label(String(format: "%.0f MB", Memory.footprintMB()), size: 11, color: .secondaryLabelColor),
+            Kit.label(Demo.isRunning ? "18 MB" : String(format: "%.0f MB", Memory.footprintMB()), size: 11, color: .secondaryLabelColor),
         ])
         root.addArrangedSubview(Kit.separator())
         root.arrangedSubviews.last?.widthAnchor.constraint(equalToConstant: inner).isActive = true
@@ -136,13 +136,16 @@ final class MenuBarPanel: NSObject, NSPopoverDelegate {
             let pins = Prefs.menuBarPins
             let actions = w.module.actions.filter { pins.contains($0.rawValue) && $0 != .clipboardHistory }
             var out: [NSView] = []
+            // 4 tiles sit 2 × 2 (wider); otherwise rows of 3.
+            let perRow = actions.count == 4 || actions.count == 2 ? 2 : 3
+            let size = perRow == 2 ? NSSize(width: (Self.tile.width * 3 + 10 * 2 - 10) / 2, height: Self.tile.height) : Self.tile
             let tiles: [NSView] = actions.map { a in
                 let t = Tile(symbol: a.symbol, title: a.shortTitle, detail: ShortcutStore.shortcut(for: a)?.display ?? "",
-                             tint: w.module.tint, size: Self.tile) { [weak self] in self?.run(a) }
+                             tint: w.module.tint, size: size) { [weak self] in self?.run(a) }
                 t.detailColor = NSColor.labelColor.withAlphaComponent(0.72)
                 return t
             }
-            for row in stride(from: 0, to: tiles.count, by: 3) { out.append(Kit.hstack(Array(tiles[row..<min(row + 3, tiles.count)]), spacing: 10)) }
+            for row in stride(from: 0, to: tiles.count, by: perRow) { out.append(Kit.hstack(Array(tiles[row..<min(row + perRow, tiles.count)]), spacing: 10)) }
             if w == .screenshot, LastCapture.exists {
                 out.append(linkRow("arrow.uturn.backward", "Reopen last screenshot") { [weak self] in self?.close(); ScreenshotTool.shared.reopenLast() })
             }

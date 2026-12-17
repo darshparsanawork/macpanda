@@ -19,12 +19,19 @@ enum AIUsagePage {
         // Accounts
         let accounts = usage.visibleAccounts
         if accounts.isEmpty {
-            let c = Card(title: "No accounts yet")
-            c.add(Kit.wrapping("Add a Claude account (through Claude Code on this Mac) or an Anthropic API organization.", size: 12.5, width: 600))
+            let c = Card()
+            c.add(Kit.hstack([IconBadge(symbol: "sparkles", tint: ModuleID.aiUsage.tint, size: 40),
+                              Kit.vstack([Kit.label("Connect your Claude account", size: 15, weight: .semibold),
+                                          Kit.wrapping("Sign in once in your browser; MacPanda then shows your 5-hour and weekly limits and daily usage.", size: 12, width: 440)], spacing: 3),
+                              Kit.spacer(),
+                              Kit.button("Sign in with Claude", symbol: "person.crop.circle.badge.checkmark", prominent: true) { ClaudeConnect.shared.start() }], spacing: 14))
             views.append(c)
         }
         for a in accounts { views.append(accountCard(a)) }
-        views.append(Kit.hstack([Kit.button("Add account…", symbol: "plus", prominent: true) { addAccount() },
+        views.append(Kit.hstack([Kit.button(accounts.isEmpty ? "Add API organization…" : "Connect another Claude account", symbol: "plus", prominent: !accounts.isEmpty) {
+                                    if accounts.isEmpty { addAPIOrg() } else { ClaudeConnect.shared.start() }
+                                 },
+                                 Kit.button("", symbol: "ellipsis") { addMenu() },
                                  Kit.button("Refresh", symbol: "arrow.clockwise") { usage.discover(); usage.refreshHistory(force: true) },
                                  Kit.spacer(),
                                  Kit.label(usage.lastHistoryRefresh.map { "History updated \(ClipRowView.ago($0))" } ?? "Loading history…", size: 11, color: .tertiaryLabelColor)]))
@@ -62,8 +69,11 @@ enum AIUsagePage {
                              Kit.vstack([Kit.label(a.name, size: 14, weight: .semibold), Kit.label(sub, size: 11, color: .secondaryLabelColor)], spacing: 2),
                              Kit.spacer(), menu], spacing: 12))
 
-        if a.kind == .claudeCode, let dir = a.configDir {
-            if StatusBridge.isInstalled(configDir: dir) {
+        if a.kind == .claudeCode, let dir = a.configDir, info?.email == nil && info?.org == nil {
+            card.add(SettingRow("Not signed in", detail: "Sign in to this Claude account to see its limits.", symbol: "person.crop.circle.badge.questionmark",
+                                control: Kit.button("Sign in", prominent: true) { ClaudeConnect.shared.start(configDir: dir) }))
+        } else if a.kind == .claudeCode, let dir = a.configDir {
+            if StatusBridge.isInstalled(configDir: dir) || usage.demo {
                 let l = usage.live(a)
                 if let l, l.fiveHour != nil || l.sevenDay != nil {
                     if let w = l.fiveHour { card.add(UsageBar(title: "5-hour limit", window: w)) }
@@ -118,7 +128,17 @@ enum AIUsagePage {
             if StatusBridge.isInstalled(configDir: d) {
                 m.addItem(ClosureMenuItem("Turn off live limits") { _ = StatusBridge.uninstall(configDir: d); NotificationCenter.default.post(name: AIUsage.didChange, object: nil) })
             }
+            m.addItem(ClosureMenuItem("Sign in again…") { ClaudeConnect.shared.start(configDir: d) })
             m.addItem(ClosureMenuItem("Show folder in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: d)]) })
+            if ClaudeCLI.find() != nil {
+                m.addItem(ClosureMenuItem("Sign out of Claude Code") {
+                    let alert = NSAlert()
+                    alert.messageText = "Sign \(a.name) out?"
+                    alert.informativeText = "Claude Code in this folder (\((d as NSString).abbreviatingWithTildeInPath)) will be signed out too. Its usage history stays."
+                    alert.addButton(withTitle: "Sign Out"); alert.addButton(withTitle: "Cancel")
+                    if alert.runModal() == .alertFirstButtonReturn { ClaudeConnect.signOut(configDir: d) }
+                })
+            }
         }
         m.addItem(.separator())
         m.addItem(ClosureMenuItem(a.kind == .apiOrg ? "Remove (deletes the key from Keychain)" : "Remove from MacPanda") { AIUsage.shared.remove(a.id) })
@@ -189,7 +209,19 @@ enum AIUsagePage {
 
     // MARK: Add account
 
-    static func addAccount() {
+    /// The ••• next to "Connect": other ways to add usage.
+    private static func addMenu() {
+        let m = NSMenu()
+        m.addItem(ClosureMenuItem("Connect a Claude account…") { ClaudeConnect.shared.start() })
+        m.addItem(ClosureMenuItem("Add an Anthropic API organization…") { addAPIOrg() })
+        m.addItem(.separator())
+        m.addItem(ClosureMenuItem("Find Claude Code sign-ins on this Mac") { AIUsage.shared.discover(); AIUsage.shared.refreshHistory(force: true) })
+        m.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+    }
+
+    static func addAccount() { ClaudeConnect.shared.start() }
+
+    static func addAccountManually() {
         let a = NSAlert()
         a.messageText = "Add an AI account"
         a.informativeText = """
@@ -253,6 +285,16 @@ final class UsageBar: NSView {
     required init?(coder: NSCoder) { fatalError() }
     override var isFlipped: Bool { true }
 
+    /// 0…1 while the bar fills in after appearing.
+    var fill: Double = 1 { didSet { needsDisplay = true } }
+    private var animated = false
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil, !animated else { return }
+        animated = true
+        Motion.progress(duration: 0.8) { [weak self] in self?.fill = $0 }
+    }
+
     @MainActor static func color(for pct: Double) -> NSColor {
         pct >= 90 ? .systemRed : pct >= 70 ? .systemOrange : ModuleID.aiUsage.tint
     }
@@ -267,7 +309,7 @@ final class UsageBar: NSView {
         let bar = NSRect(x: 0, y: 21, width: bounds.width, height: 8)
         NSColor.tertiaryLabelColor.withAlphaComponent(0.22).setFill()
         NSBezierPath(roundedRect: bar, xRadius: 4, yRadius: 4).fill()
-        var f = bar; f.size.width = max(p > 0 ? 8 : 0, bar.width * p / 100)
+        var f = bar; f.size.width = max(p > 0 ? 8 : 0, bar.width * p / 100 * fill)
         Self.color(for: p).setFill()
         NSBezierPath(roundedRect: f, xRadius: 4, yRadius: 4).fill()
     }

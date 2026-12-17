@@ -10,8 +10,10 @@ import UniformTypeIdentifiers
 final class ClipHistory {
     static let shared = ClipHistory()
 
-    /// Apps whose copies are never recorded (password managers, Keychain). Editable in the Dashboard.
-    nonisolated static let defaultExcluded = ["com.apple.Passwords", "com.apple.keychainaccess", "com.1password.1password",
+    /// Apps whose copies are never recorded. Empty by default (you choose in the Dashboard).
+    nonisolated static let defaultExcluded: [String] = []
+    /// What v1.3.0 excluded by default; an unchanged list is migrated to the new empty default.
+    nonisolated static let oldDefaultExcluded = ["com.apple.Passwords", "com.apple.keychainaccess", "com.1password.1password",
                                   "com.agilebits.onepassword7", "com.bitwarden.desktop", "com.lastpass.LastPass",
                                   "com.dashlane.dashlanephonefinal", "com.apple.systempreferences"]
 
@@ -25,7 +27,9 @@ final class ClipHistory {
 
     /// Records the current clipboard content (called by `PasteboardMonitor` on each change).
     func capture(_ pb: NSPasteboard, app: NSRunningApplication?) {
-        guard isEnabled, !PasteboardMonitor.isPrivate(pb) else { return }
+        guard isEnabled, !PasteboardMonitor.isTransient(pb) else { return }
+        let isPassword = PasteboardMonitor.isPassword(pb)
+        if isPassword && !Prefs.clipboardSavePasswords { return }
         if let id = app?.bundleIdentifier, Prefs.clipboardExcludedApps.contains(id) { return }
         let appName = app?.localizedName
         let bundle = app?.bundleIdentifier
@@ -56,7 +60,10 @@ final class ClipHistory {
         var clip = Clip.make(kind: c.kind, text: text, title: c.title, app: appName, bundle: bundle, source: sourceURL,
                              hash: "t:" + sha(text), bytes: text.utf8.count)
         clip.language = c.language
-        clip.sensitive = c.sensitive
+        // Passwords and keys are kept like everything else; the flag only labels them (🔑) and,
+        // if you turn on "Hide passwords on screen", masks them until you reveal one.
+        clip.sensitive = isPassword || c.sensitive
+        if isPassword && clip.kind == .text { clip.title = "Password" + (appName.map { " · \($0)" } ?? "") }
         insert(clip)
     }
 

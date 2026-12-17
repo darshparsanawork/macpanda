@@ -73,11 +73,11 @@ This downloads the latest release into `/Applications`, adds it to Spotlight and
 </table>
 
 <p align="center">
-  <img src="docs/images/dashboard-home.png" alt="MacPanda Dashboard" width="74%">
+  <img src="docs/images/demo-dashboard-tour.gif" alt="A tour of the MacPanda Dashboard" width="74%">
   &nbsp;
-  <img src="docs/images/menubar-panel.png" alt="Menu-bar panel" width="22%">
+  <img src="docs/images/demo-menubar.gif" alt="The menu-bar panel and its widgets" width="22%">
 </p>
-<p align="center"><sub>The Dashboard (switch tools on and off, map shortcuts) and the 🐼 menu-bar panel (your pinned tools, one click away).</sub></p>
+<p align="center"><sub>The Dashboard (every tool, its settings and shortcuts) and the 🐼 menu-bar panel (your widgets, one click away). All animations on this page are recorded from the real app with <code>make demo</code>, using made-up data.</sub></p>
 
 ---
 
@@ -93,7 +93,7 @@ This downloads the latest release into `/Applications`, adds it to Spotlight and
 
 Every shortcut can be remapped in the Dashboard. The setup assistant offers to hand ⌘⇧3/4/5 over from macOS (one click to give them back).
 
-<p align="center"><img src="docs/images/editor.png" alt="Shottr-style editor" width="90%"></p>
+<p align="center"><img src="docs/images/demo-screenshot-editor.gif" alt="Annotating a screenshot: arrow, rectangle, text, steps, highlighter, pixelate, backdrop" width="90%"></p>
 
 - **Editor:** Copy · Save · Pin, a backdrop menu, arrow, rectangle, text, step counter, pen, pixelate/blur, ruler, plus crop, oval, highlighter, spotlight, magnifier and color picker under `•••`. Pixel color under the cursor (`Tab` copies it), image size and zoom in the toolbar.
 - **Multi-display:** all displays freeze together, so you select on whichever one you like. The crosshair, loupe and keyboard focus follow the pointer between displays. The editor opens on the display you captured, and plugging or unplugging a display cancels a selection cleanly.
@@ -101,10 +101,7 @@ Every shortcut can be remapped in the Dashboard. The setup assistant offers to h
 
 ## 📋 Clipboard
 
-<p align="center">
-  <img src="docs/images/clipboard-panel.png" alt="Clipboard: pinned and recent copies with a preview" width="49%">
-  <img src="docs/images/clipboard-search.png" alt="Clipboard: plain-words search for python code" width="49%">
-</p>
+<p align="center"><img src="docs/images/demo-clipboard.gif" alt="Clipboard: browse, filter by type, search in plain words, pin" width="90%"></p>
 
 Press **⌥⌘V** (remappable) anywhere. The panel opens over the app you're in, without taking focus from it.
 
@@ -112,7 +109,7 @@ Press **⌥⌘V** (remappable) anywhere. The panel opens over the app you're in,
 - **⏎ pastes into the app you were in** (⇧⏎ as plain text). That needs the optional Accessibility permission; without it, ⏎ copies and you press ⌘V.
 - **Knows what each copy is:** link, email, phone, color, number, JSON, file path, image, file, or **code with its language** (Python, Swift, JS/TS, SQL, shell…). It also records the **app** and, from browsers, the **web page** it came from.
 - **Search in plain words.** Time (*yesterday*, *2 days ago*, *this morning*, *last week*), type (*code*, *link*, *image*), language and app (*from vscode*, *in chrome*) are understood instantly by built-in rules; Apple's on-device model (macOS 26+, Apple Intelligence) fills in the rest, e.g. *"the meeting link someone sent me"*. Nothing leaves your Mac. Images are OCR'd in the background so their text is searchable too.
-- **Private by default:** copies marked private by password managers are never recorded; Passwords, Keychain Access, 1Password, Bitwarden and others are excluded; anything that looks like a key or token is masked and forgotten after 24 hours.
+- **Passwords too:** passwords copied from password managers (Passwords, 1Password, Bitwarden…) and anything that looks like an API key are kept like every other copy, marked with 🔑, and shown in full. Turn on *Hide them on screen* (Dashboard → Clipboard) to show them as •••• until you press Show, e.g. while screen sharing, or switch off *Save passwords*. You can also list apps to never record from.
 - **Storage:** a local SQLite database with full-text search. Keep 200 to 5,000 items for 7 days to a year (default 1,000 / 30 days). Pins are kept forever.
 
 **iPhone.** MacPanda works with Apple's **Universal Clipboard**: copy on the Mac, paste on your iPhone (and back). Dashboard → Clipboard checks the requirements (same Apple Account, Wi-Fi, Bluetooth, Handoff on both). Apple only syncs the *latest* copy, for a short time; your full history stays on the Mac.
@@ -121,15 +118,24 @@ Press **⌥⌘V** (remappable) anywhere. The panel opens over the app you're in,
 
 See how much of your Claude plan you've used, for every account, from the menu bar.
 
-- **Live plan limits (Pro / Max):** one click adds a tiny bridge to Claude Code's status line. Claude Code hands it the official 5-hour and weekly `rate_limits` after every reply, and MacPanda shows them with reset times. Your existing status line keeps working (it's chained, and restored if you turn this off). The numbers refresh whenever Claude Code runs.
+<p align="center">
+  <img src="docs/images/demo-ai-connect.gif" alt="Connecting a Claude account: Sign in with Claude, approve in the browser, connected" width="44%">
+  <img src="docs/images/demo-ai-usage.gif" alt="AI Usage: 5-hour and weekly limits for two accounts, daily tokens by model" width="54%">
+</p>
+
+- **Connect with one click:** *Sign in with Claude* opens claude.ai in your browser; approve, and the account is connected. The sign-in is done by Claude Code, Anthropic's official app (MacPanda installs it for you from claude.ai if it's missing), so MacPanda never sees your password or tokens. Anthropic doesn't allow other apps to offer claude.ai login themselves; this keeps you inside the rules.
+- **Live plan limits (Pro / Max):** turned on automatically when you connect. Claude Code hands MacPanda the official 5-hour and weekly `rate_limits` after every reply through its status line, with reset times. Your existing status line keeps working (it's chained, and restored if you turn this off). The numbers refresh whenever Claude Code runs.
 - **Daily history:** tokens per day and per model (input, output, cache) for the last 7/14/30 days, read from Claude Code's local session files, with an estimated cost.
-- **Several accounts:** each Claude Code config folder is an account. Add one with *Add account… → Copy Terminal command* (`CLAUDE_CONFIG_DIR=~/.claude-work claude`) and sign in there; MacPanda finds it automatically. Rename or hide accounts from the card's ••• menu.
+- **Several accounts:** press *Connect another Claude account* and sign in with a different account; each gets its own Claude Code folder (`~/.claude`, `~/.claude-account2`, …). Rename, sign out or hide accounts from the card's ••• menu. To use one in Terminal: `CLAUDE_CONFIG_DIR=~/.claude-account2 claude`.
 - **API organizations:** paste an Admin API key (`sk-ant-admin…`) to chart an organization's daily tokens by model. The key is stored in your Keychain only.
 - MacPanda never reads Claude sign-in tokens, only the account's email and organization name.
 
 ## 🐼 Menu bar & always on
 
-<p align="center"><img src="docs/images/menubar-settings.png" alt="Menu Bar settings: widget order and visibility" width="74%"></p>
+<p align="center">
+  <img src="docs/images/demo-menubar.gif" alt="Menu-bar widgets: reorder and hide" width="34%">
+  <img src="docs/images/menubar-settings.png" alt="Menu Bar settings: widget order and visibility" width="62%">
+</p>
 
 - **Click 🐼 for your widgets:** clipboard search with pins and latest copies, capture tiles, AI usage bars, File Tools, Link Cleaner and battery. Choose which appear and in what order in Dashboard → Menu Bar. Right-click 🐼 for the classic menu.
 - **Separate icons:** an ✨ AI icon with your highest plan % (amber at 70%, red at 90%) and, optionally, a clipboard icon.
@@ -145,7 +151,7 @@ Right-click files or folders in Finder → **Quick Actions**:
 | **Compress with MacPanda** | One click, no window. Images & PDFs shrink under your size limit (500 KB by default). |
 | **Convert & Split with MacPanda** | The full window: photos start on *Convert to PNG*, PNGs and PDFs on *Compress*. Press ⏎. |
 
-<p align="center"><img src="docs/images/file-tools-heic.png" alt="File Tools window" width="46%"></p>
+<p align="center"><img src="docs/images/demo-file-tools.gif" alt="File Tools: HEIC to PNG, compress under a size limit, split a CSV" width="56%"></p>
 
 | Group | Actions |
 |---|---|
@@ -160,6 +166,8 @@ Measured on an M2 Pro MacBook Pro: HEIC → PNG in **0.3 s**, an 11 MB PNG photo
 ## 🔗 Link Cleaner
 
 Off by default; switch it on in the setup assistant, the Dashboard or the menu-bar panel. Then just copy links as usual.
+
+<p align="center"><img src="docs/images/demo-link-cleaner.gif" alt="Link Cleaner: a tracked link becomes a clean one when pasted" width="80%"></p>
 
 | You copy | You paste |
 |---|---|
@@ -204,10 +212,7 @@ Safety rules:
 
 ## 🚀 Setup assistant & permissions
 
-<p align="center">
-  <img src="docs/images/setup-welcome.png" alt="Setup: choose tools" width="48%">
-  <img src="docs/images/setup-permissions.png" alt="Setup: permissions with live status" width="48%">
-</p>
+<p align="center"><img src="docs/images/demo-setup.gif" alt="Setup assistant: tools, permissions, shortcuts, battery, done" width="74%"></p>
 
 The first launch walks you through five steps: tools → permissions → shortcuts → battery → done. Each permission row **turns green by itself** as soon as macOS confirms it. If Screen Recording needs a restart, MacPanda relaunches straight back to the same step.
 
@@ -242,6 +247,7 @@ Works from Raycast, Alfred, Shortcuts, Stream Deck or any script.
 
 ```bash
 make dev        # debug build, run in the terminal with logs
+make demo       # re-record the README animations from the real UI (made-up data) → docs/images/demo-*.gif
 make test       # headless self-test: capture, editor, OCR, every file action, compression,
                 #   Link Cleaner (17 real-world links), battery-helper logic, clipboard
                 #   (classifier, capture, search, on-device AI), AI usage + bridge, UI snapshots
@@ -294,11 +300,14 @@ Dashboard → File Tools → <i>Refresh Finder menu</i>, then relaunch Finder (�
 <details><summary><b>Why ⌥⌘V and not ⌘⇧V?</b></summary>
 ⌘⇧V (or ⌥⇧⌘V) is "Paste and Match Style" in many apps. Pick any shortcut in Dashboard → Clipboard.
 </details>
+<details><summary><b>Does MacPanda keep my passwords?</b></summary>
+Yes, if you copy them: they're kept in your clipboard history (on this Mac only) like any other copy, marked 🔑, until you delete them or they age out with the rest of the history. Turn off <i>Save passwords</i> in Dashboard → Clipboard to stop that, or <i>Hide them on screen</i> to mask them.
+</details>
 <details><summary><b>Can my iPhone see my whole clipboard history?</b></summary>
 Not without an iPhone app. Apple's Universal Clipboard shares the latest copy between nearby devices for a short time, both ways, and MacPanda keeps the full history on the Mac.
 </details>
 <details><summary><b>The AI Usage plan bars are empty</b></summary>
-Turn on <i>Live plan limits</i> on the account's card, then use Claude Code once: the numbers arrive with its next reply. They're only sent for Pro/Max plans.
+Connect the account with <i>Sign in with Claude</i> (live limits switch on automatically), then use Claude Code once: the numbers arrive with its next reply. They're only sent for Pro/Max plans. Usage on claude.ai and the Claude apps counts toward the same limits, so the bars reflect it the next time Claude Code reports.
 </details>
 <details><summary><b>How do I remove the Battery Helper?</b></summary>
 Dashboard → Battery → <i>Remove…</i> It stops, restores normal charging and deletes itself. <code>./uninstall.sh</code> also removes it.

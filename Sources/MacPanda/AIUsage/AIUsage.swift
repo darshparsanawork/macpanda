@@ -65,13 +65,30 @@ final class AIUsage {
     private(set) var lastHistoryRefresh: Date?
     private var refreshing = false
 
-    private init() { load(); discover() }
+    private init() { if !Demo.isRunning { load(); discover() } }
+
+    // MARK: Demo (README recordings only; nothing is saved)
+
+    private(set) var demo = false
+    private var demoLive: [String: Live] = [:]
+    nonisolated(unsafe) static var demoInfo: [String: AccountInfo] = [:]
+
+    func loadDemo(accounts: [Account], info: [String: AccountInfo], live: [String: Live], history: [String: [Day]]) {
+        demo = true
+        self.accounts = accounts
+        Self.demoInfo = info
+        demoLive = live
+        self.history = history
+        lastHistoryRefresh = Date()
+        NotificationCenter.default.post(name: Self.didChange, object: nil)
+    }
 
     private func load() {
         if let d = UserDefaults.standard.data(forKey: "aiAccounts"), let a = try? JSONDecoder().decode([Account].self, from: d) { accounts = a }
     }
 
     private func save() {
+        if demo { NotificationCenter.default.post(name: Self.didChange, object: nil); return }
         if let d = try? JSONEncoder().encode(accounts) { UserDefaults.standard.set(d, forKey: "aiAccounts") }
         NotificationCenter.default.post(name: Self.didChange, object: nil)
     }
@@ -84,6 +101,7 @@ final class AIUsage {
 
     /// Finds every Claude Code sign-in on this Mac (~/.claude and any ~/.claude-*/ folder that holds one).
     func discover() {
+        if demo { return }
         let fm = FileManager.default
         var dirs = [Self.home + "/.claude"]
         if let items = try? fm.contentsOfDirectory(atPath: Self.home) {
@@ -120,6 +138,7 @@ final class AIUsage {
 
     /// Reads who is signed in from Claude Code's own file (only the account name, never tokens).
     nonisolated static func accountInfo(configDir: String) -> AccountInfo {
+        if let d = demoInfo[configDir] { return d }
         let file = configDir == home + "/.claude" ? home + "/.claude.json" : configDir + "/.claude.json"
         let folder = (configDir as NSString).lastPathComponent
         guard let d = FileManager.default.contents(atPath: file),
@@ -162,6 +181,7 @@ final class AIUsage {
     nonisolated static var liveFolder: String { home + "/Library/Application Support/MacPanda/AIUsage/live" }
 
     func live(_ a: Account) -> Live? {
+        if demo { return demoLive[a.id] }
         guard a.kind == .claudeCode, let d = a.configDir,
               let data = FileManager.default.contents(atPath: "\(Self.liveFolder)/\(Self.key(d)).json"),
               let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
@@ -197,7 +217,7 @@ final class AIUsage {
 
     /// Recomputes daily history for every account in the background (cheap; at most every 5 minutes unless forced).
     func refreshHistory(force: Bool = false) {
-        if refreshing { return }
+        if refreshing || demo { return }
         if !force, let l = lastHistoryRefresh, Date().timeIntervalSince(l) < 300 { return }
         refreshing = true
         let accts = visibleAccounts

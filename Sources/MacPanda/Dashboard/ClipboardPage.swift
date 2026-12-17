@@ -64,7 +64,7 @@ extension DashboardPages {
                                 Prefs.clipboardMaxItems = sizes[$0]; ClipHistory.shared.pruneNow()
                             }))
         let days = [7, 30, 90, 365]
-        hist.add(SettingRow("For", detail: "Anything that looks like a password or API key is hidden and kept 24 hours at most",
+        hist.add(SettingRow("For", detail: "Older items are removed automatically; pinned items stay forever",
                             control: Kit.popup(days.map { $0 == 365 ? "1 year" : "\($0) days" }, selected: days.firstIndex(of: Prefs.clipboardMaxDays) ?? 1) {
                                 Prefs.clipboardMaxDays = days[$0]; ClipHistory.shared.pruneNow()
                             }))
@@ -78,6 +78,16 @@ extension DashboardPages {
                                 NotificationCenter.default.post(name: Modules.didChange, object: nil)
                             }))
         views.append(hist)
+
+        // Passwords
+        let pw = Card(title: "Passwords & keys")
+        pw.add(SettingRow("Save passwords", detail: "Passwords and codes copied from password managers (Passwords, 1Password, Bitwarden…) are kept in history like anything else, marked with 🔑",
+                          symbol: "key", control: Kit.toggle(Prefs.clipboardSavePasswords) { Prefs.clipboardSavePasswords = $0 }))
+        pw.add(SettingRow("Hide them on screen", detail: "Show passwords and API keys as •••• until you press Show. Handy while screen sharing",
+                          symbol: "eye.slash", control: Kit.toggle(Prefs.clipboardHidePasswords) { Prefs.clipboardHidePasswords = $0 }))
+        pw.add(Kit.wrapping("History is stored only on this Mac, in your user Library, readable by apps running as you. Delete any item with ⌘⌫, or clear history above.",
+                            size: 11, color: .tertiaryLabelColor, width: 580))
+        views.append(pw)
 
         // Excluded apps
         let ex = Card(title: "Never record from", subtitle: "Password managers already mark their copies as private; these apps are skipped entirely.")

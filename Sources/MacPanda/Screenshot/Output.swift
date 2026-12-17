@@ -226,11 +226,9 @@ enum Toast {
 
         let screen = NSScreen.underMouse.visibleFrame
         p.setFrameOrigin(NSPoint(x: screen.midX - size.width / 2, y: screen.minY + 90))
-        p.alphaValue = 0
         p.orderFrontRegardless()
         panel = p
-
-        NSAnimationContext.runAnimationGroup { $0.duration = 0.15; p.animator().alphaValue = 1 }
+        Motion.popIn(p, rise: 14, duration: 0.22)
         let seconds = duration ?? (onClick == nil ? 1.4 : 2.6)
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))

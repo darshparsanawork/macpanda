@@ -437,9 +437,19 @@ enum SelfTest {
         pb.clearContents()
         pb.setString("hunter2", forType: .string)
         pb.setString("", forType: .init("org.nspasteboard.ConcealedType"))
-        ClipHistory.shared.capture(pb, app: nil)       // password manager copy → ignored
+        ClipHistory.shared.capture(pb, app: nil)       // password manager copy → kept, marked as a password
         let store = ClipStore.shared
-        check(store.count == samples.count, "clipboard: captured \(samples.count) items, deduped, password-manager copy skipped", "\(store.count) rows")
+        let pwClip = store.recent(limit: 1).first
+        check(pwClip?.text == "hunter2" && pwClip?.sensitive == true && store.count == samples.count + 1,
+              "clipboard: password-manager copy kept and marked 🔑", "\(pwClip?.title ?? "-") · \(store.count) rows")
+        store.prune(maxItems: 1000, maxDays: 30)
+        check(store.clip(pwClip?.id ?? -1) != nil, "passwords are not expired early", "")
+        if let id = pwClip?.id { store.delete(id) }
+        pb.clearContents()
+        pb.setString("tmp-123", forType: .string)
+        pb.setString("", forType: .init("org.nspasteboard.TransientType"))
+        ClipHistory.shared.capture(pb, app: nil)       // transient (machine-made) copy → ignored
+        check(store.count == samples.count, "clipboard: captured \(samples.count) items, deduped, transient copy skipped", "\(store.count) rows")
         check(store.recent(limit: 1).first?.kind == .link, "re-copying moves an item to the top", store.recent(limit: 1).first?.title ?? "-")
 
         // Pins
@@ -593,7 +603,7 @@ enum SelfTest {
         view.releaseImages()
     }
 
-    private static func sampleAnnotations(_ c: CanvasView) -> [Annotation] {
+    static func sampleAnnotations(_ c: CanvasView) -> [Annotation] {
         func a(_ t: Tool, _ pts: [CGPoint], color: Int, filled: Bool = false, text: String = "", n: Int = 0) -> Annotation {
             var x = Annotation(tool: t, points: pts, color: Config.palette[color], width: 8, fontSize: 40)
             x.filled = filled; x.text = text; x.number = n
@@ -622,7 +632,7 @@ enum SelfTest {
     }
 
     /// A fake desktop: gradient, a window with a title bar, text and colored swatches.
-    private static func syntheticScreen(width: Int, height: Int) -> CGImage {
+    static func syntheticScreen(width: Int, height: Int) -> CGImage {
         let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                             space: ImageUtil.srgb,
                             bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!

@@ -11,6 +11,8 @@ final class ClipPreview: NSView {
     private let meta = NSTextField(wrappingLabelWithString: "")
     private let actions = NSStackView()
     private var current: Clip?
+    /// The password currently revealed (only matters when "Hide passwords on screen" is on).
+    private var revealedID: Int64?
 
     init() {
         super.init(frame: .zero)
@@ -104,10 +106,13 @@ final class ClipPreview: NSView {
             tv.drawsBackground = false
             tv.textContainerInset = NSSize(width: 0, height: 2)
             let mono = [.code, .json, .path].contains(c.kind)
-            tv.font = mono ? .monospacedSystemFont(ofSize: 12, weight: .regular) : .systemFont(ofSize: c.kind == .link ? 14 : 13)
+            // Short snippets read better large; long text and code stay compact.
+            let short = c.text.count < 160 && !c.text.contains("\n")
+            tv.font = mono ? .monospacedSystemFont(ofSize: short ? 15 : 12, weight: .regular)
+                           : .systemFont(ofSize: short ? 18 : (c.kind == .link ? 14 : 13), weight: short ? .medium : .regular)
             tv.textColor = .labelColor
             let body: String
-            if c.sensitive { body = "Looks like a password, key or token, so it's hidden here and removed from history after 24 hours.\n\n" + c.safeTitle }
+            if c.sensitive && Prefs.clipboardHidePasswords && revealedID != c.id { body = String(repeating: "•", count: min(max(c.text.count, 8), 24)) }
             else if c.kind == .json, let pretty = Self.prettyJSON(c.text) { body = pretty }
             else { body = String(c.text.prefix(20_000)) + (c.text.count > 20_000 ? "\n…" : "") }
             tv.string = body
@@ -162,6 +167,15 @@ final class ClipPreview: NSView {
             actions.addArrangedSubview(Kit.button("Show", symbol: "folder") { [weak self] in self?.onAction?(.reveal) })
         default:
             if c.sourceURL != nil { actions.addArrangedSubview(Kit.button("Source", symbol: "safari") { [weak self] in self?.onAction?(.open) }) }
+        }
+        if c.sensitive && Prefs.clipboardHidePasswords {
+            let shown = revealedID == c.id
+            actions.addArrangedSubview(Kit.button(shown ? "Hide" : "Show", symbol: shown ? "eye.slash" : "eye") { [weak self] in
+                guard let self else { return }
+                self.revealedID = shown ? nil : c.id
+                self.current = nil
+                self.show(c)
+            })
         }
         actions.addArrangedSubview(Kit.button("Name…", symbol: "character.cursor.ibeam") { [weak self] in self?.onAction?(.rename) })
         actions.addArrangedSubview(Kit.button("", symbol: "trash") { [weak self] in self?.onAction?(.delete) })

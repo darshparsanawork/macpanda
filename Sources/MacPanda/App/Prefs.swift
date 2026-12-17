@@ -151,8 +151,22 @@ enum Prefs {
         get { d.object(forKey: "clipboardPasteDirectly") as? Bool ?? true }
         set { d.set(newValue, forKey: "clipboardPasteDirectly") }
     }
+    /// Record passwords copied from password managers (they're kept like any other copy).
+    static var clipboardSavePasswords: Bool {
+        get { d.object(forKey: "clipboardSavePasswords") as? Bool ?? true }
+        set { d.set(newValue, forKey: "clipboardSavePasswords") }
+    }
+    /// Show passwords and keys as •••• until revealed (e.g. while screen sharing).
+    static var clipboardHidePasswords: Bool {
+        get { d.bool(forKey: "clipboardHidePasswords") }
+        set { d.set(newValue, forKey: "clipboardHidePasswords") }
+    }
     static var clipboardExcludedApps: [String] {
-        get { d.stringArray(forKey: "clipboardExcludedApps") ?? ClipHistory.defaultExcluded }
+        get {
+            let stored = d.stringArray(forKey: "clipboardExcludedApps")
+            if let stored, Set(stored) == Set(ClipHistory.oldDefaultExcluded) { d.removeObject(forKey: "clipboardExcludedApps"); return ClipHistory.defaultExcluded }
+            return stored ?? ClipHistory.defaultExcluded
+        }
         set { d.set(newValue, forKey: "clipboardExcludedApps") }
     }
 

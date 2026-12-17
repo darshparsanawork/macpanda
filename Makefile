@@ -1,5 +1,5 @@
 # MacPanda — developer shortcuts
-.PHONY: install app build dev test release dmg uninstall clean icon
+.PHONY: install app build dev test demo release dmg uninstall clean icon
 
 install:            ## Build from source, install to /Applications and launch
 	@./install.sh
@@ -15,6 +15,10 @@ dev:                ## Debug build + run from the terminal (logs in this window)
 
 test: build         ## Headless self-test: tools, file ops, OCR, UI snapshots, memory → build/selftest/
 	@"$$(swift build -c release --show-bin-path)/MacPanda" --selftest build/selftest
+
+demo: build         ## Render the README animations from the real UI (demo data) → docs/images/demo-*.gif
+	@"$$(swift build -c release --show-bin-path)/MacPanda" --demo build/demo
+	@python3 scripts/make-gifs.py build/demo docs/images
 
 release: app        ## Zip + DMG for a GitHub release → build/MacPanda.zip, build/MacPanda.dmg
 	@cd build && rm -f MacPanda.zip && ditto -c -k --sequesterRsrc --keepParent MacPanda.app MacPanda.zip

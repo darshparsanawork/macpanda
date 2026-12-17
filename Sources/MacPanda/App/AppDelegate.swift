@@ -29,6 +29,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Self.shared = self
         Output.cleanTemp()
         buildMainMenu()
+        if let dir = Demo.requested() {
+            DispatchQueue.main.async { Demo.run(outputDirectory: dir) }
+            return
+        }
         if let dir = SelfTest.requested() {
             DispatchQueue.main.async { SelfTest.run(outputDirectory: dir) }
             return

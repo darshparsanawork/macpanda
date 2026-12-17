@@ -85,9 +85,9 @@ struct Clip: Equatable, Identifiable {
         kind == .file ? text.split(separator: "\n").map { URL(fileURLWithPath: String($0)) } : []
     }
 
-    /// Masked preview for things that look like secrets.
-    var safeTitle: String {
-        guard sensitive else { return displayTitle }
+    /// The title as shown: passwords and keys are masked only when "Hide passwords on screen" is on.
+    @MainActor var safeTitle: String {
+        guard sensitive, Prefs.clipboardHidePasswords else { return displayTitle }
         let t = displayTitle
         return t.count <= 8 ? "••••••••" : String(t.prefix(4)) + "••••••••" + String(t.suffix(2))
     }

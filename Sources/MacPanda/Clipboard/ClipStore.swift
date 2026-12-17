@@ -213,13 +213,12 @@ final class ClipStore {
         notify()
     }
 
-    /// Keeps history within limits: at most `maxItems` unpinned items, none older than `maxDays`,
-    /// and sensitive items for at most 24 hours. Pins are never pruned.
+    /// Keeps history within limits: at most `maxItems` unpinned items, none older than `maxDays`.
+    /// Passwords and keys follow the same rules as everything else. Pins are never pruned.
     func prune(maxItems: Int, maxDays: Int) {
         let cutoff = Date().addingTimeInterval(-Double(maxDays) * 86400).timeIntervalSince1970
-        let sensitiveCutoff = Date().addingTimeInterval(-86400).timeIntervalSince1970
-        let doomed = query("SELECT \(Self.columns) FROM clips WHERE pinned = 0 AND (created < ? OR (sensitive = 1 AND created < ?) OR id NOT IN (SELECT id FROM clips WHERE pinned = 0 ORDER BY created DESC LIMIT ?))",
-                           [cutoff, sensitiveCutoff, maxItems])
+        let doomed = query("SELECT \(Self.columns) FROM clips WHERE pinned = 0 AND (created < ? OR id NOT IN (SELECT id FROM clips WHERE pinned = 0 ORDER BY created DESC LIMIT ?))",
+                           [cutoff, maxItems])
         guard !doomed.isEmpty else { return }
         exec("BEGIN")
         for c in doomed {
