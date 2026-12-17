@@ -57,7 +57,7 @@ This downloads the latest release into `/Applications`, adds it to Spotlight and
     </td>
     <td width="50%" valign="top">
       <h3>🗂 File Tools</h3>
-      Right-click in Finder: <b>HEIC → PNG in one click</b>, <b>compress</b> images and PDFs under an upload limit (e.g. 500 KB for GST), split CSVs by MB or rows, split/merge ZIPs and PDFs, MP4 → MP3 and more.
+      Right-click files in Finder → <b>MacPanda</b>: it offers what fits (an MP4 → MP3, a GIF, a smaller video; 20 photos → PNG or one PDF), runs many files at once, with Best/Balanced/Smallest quality. <b>HEIC → PNG in one click</b>, <b>compress</b> images and PDFs under an upload limit (e.g. 500 KB for GST), split CSVs by MB or rows, split/merge ZIPs and PDFs, MP4 → MP3 and more.
     </td>
   </tr>
   <tr>
@@ -143,15 +143,24 @@ See how much of your Claude plan you've used, for every account, from the menu b
 
 ## 🗂 File Tools
 
-Right-click files or folders in Finder → **Quick Actions**:
+Right-click files or folders in Finder → **MacPanda ▸**. The menu lists only what fits the selection, most likely first:
 
-| Action | |
+| You select | MacPanda offers |
 |---|---|
-| **Convert to PNG with MacPanda** | One click, no window. HEIC / WebP / TIFF → PNG next to the original, and Finder selects the result. |
-| **Compress with MacPanda** | One click, no window. Images & PDFs shrink under your size limit (500 KB by default). |
-| **Convert & Split with MacPanda** | The full window: photos start on *Convert to PNG*, PNGs and PDFs on *Compress*. Press ⏎. |
+| A video | Convert to MP3 · M4A · Compress video · MP4 · Make a GIF · WAV |
+| 6 videos | Convert 6 videos to MP3 · Compress 6 videos · Make 6 GIFs… |
+| 12 photos | Convert 12 images to PNG · Compress to a size… · JPEG · Combine 12 images into one PDF · Resize… |
+| PDFs | Compress to a size… · Merge into one · Pages to PNG · Split… |
+| CSVs, text, archives, folders | Split… · Merge · Extract · Compress to ZIP · Split into ZIPs for email… |
 
-<p align="center"><img src="docs/images/demo-file-tools.gif" alt="File Tools: HEIC to PNG, compress under a size limit, split a CSV" width="56%"></p>
+<p align="center">
+  <img src="docs/images/demo-finder-menu.gif" alt="Finder right-click → MacPanda: actions for a video, for six videos, for twelve photos; one click runs them" width="49%">
+  <img src="docs/images/demo-file-tools.gif" alt="File Tools window: suggested actions, Best / Balanced / Smallest quality, where to save" width="49%">
+</p>
+
+- **One click runs it.** A small card shows progress (*4 of 6 done · 71%*), with Cancel. When it's done, Finder selects the results and the card shows the saving (*640 MB → 58 MB*). Items ending in … ask first.
+- **More options…** opens the File Tools window: the suggestions as big buttons, every other action one click away, **Best · Balanced · Smallest** quality (what each means is shown, e.g. *HEVC · up to 1080p*, *~190 kbps*, *540 px · 12 fps*), sizes, and where to save (next to the originals, Downloads, or any folder). Your choices are remembered per action.
+- **Fast:** several files run at once (images use every core, audio one encoder per file, video two hardware encodes), and the Finder menu is built from file names alone, so it opens instantly even for hundreds of files.
 
 | Group | Actions |
 |---|---|
@@ -274,6 +283,8 @@ Sources/
 │  ├─ LinkCleaner/           rules (pure, tested); shares the clipboard watcher
 │  ├─ Battery/               status (IOKit) + charge limit (macOS limit & helper install)
 │  └─ SelfTest.swift
+├─ MacPandaFinder/           Finder extension: the "MacPanda ▸" right-click menu
+├─ PandaSuggest/             which actions fit a set of files (shared by the app and the extension)
 ├─ MacPandaStatusline/       Claude Code status-line bridge (writes live plan limits for MacPanda)
 ├─ MacPandaBatteryHelper/    optional root daemon for limits below 80%
 └─ CSMC/                     tiny C client for the battery controller (SMC)
@@ -294,8 +305,8 @@ The module switch, hotkey registration, menu-bar section and setup toggle come f
 <details><summary><b>macOS asks for Screen Recording again after an update</b></summary>
 Release builds are signed ad hoc, so macOS treats each one as new. Install from source (or set the signing secrets in the workflow) for a stable identity.
 </details>
-<details><summary><b>The Finder actions don't show up</b></summary>
-Dashboard → File Tools → <i>Refresh Finder menu</i>, then relaunch Finder (⌥-right-click Finder in the Dock → Relaunch). They live under <b>Quick Actions</b> in the right-click menu.
+<details><summary><b>MacPanda doesn't show up in Finder's right-click menu</b></summary>
+Dashboard → File Tools → Finder menu → <i>Turn On</i> (or System Settings → General → Login Items &amp; Extensions → File Providers / Finder → MacPanda). If it's on and still missing, relaunch Finder (⌥-right-click Finder in the Dock → Relaunch).
 </details>
 <details><summary><b>Why ⌥⌘V and not ⌘⇧V?</b></summary>
 ⌘⇧V (or ⌥⇧⌘V) is "Paste and Match Style" in many apps. Pick any shortcut in Dashboard → Clipboard.

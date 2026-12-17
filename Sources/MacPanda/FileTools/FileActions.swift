@@ -55,8 +55,16 @@ struct JobOptions {
     var maxImage = Prefs.imageMaxSize
     var targetKB = Prefs.compressTargetKB
     var keepFormat = Prefs.compressKeepFormat
+    /// 0 = best quality, 1 = balanced, 2 = smallest. What it means depends on the action
+    /// (see `FileAction.qualityHints`). Remembered per action.
+    var quality = 1
 
-    func remember() {
+    init() {}
+    /// Options with the remembered quality for this action.
+    init(for actionID: String) { quality = Prefs.fileQuality(actionID) }
+
+    func remember(actionID: String? = nil) {
+        if let actionID { Prefs.setFileQuality(actionID, quality) }
         Prefs.compressTargetKB = targetKB
         Prefs.compressKeepFormat = keepFormat
         Prefs.splitSizeMB = sizeMB
@@ -107,7 +115,7 @@ struct FileAction: Identifiable {
     static let all: [FileAction] = [
         // Convert — media
         FileAction(id: "mp3", group: .convert, title: "Convert to MP3", subtitle: "Audio only · great quality VBR",
-                   symbol: "music.note", kinds: [.video, .audio], options: [.mp3Quality], needsFFmpeg: true, outExt: "mp3"),
+                   symbol: "music.note", kinds: [.video, .audio], needsFFmpeg: true, outExt: "mp3"),
         FileAction(id: "m4a", group: .convert, title: "Convert to M4A (AAC)", subtitle: "Audio only · Apple-native, smallest",
                    symbol: "waveform", kinds: [.video, .audio], outExt: "m4a"),
         FileAction(id: "wav", group: .convert, title: "Convert to WAV", subtitle: "Uncompressed 16-bit audio",
@@ -167,6 +175,21 @@ struct FileAction: Identifiable {
         FileAction(id: "extract", group: .archive, title: "Extract", subtitle: "ZIP, TAR, TGZ, GZ, BZ2, XZ",
                    symbol: "archivebox.fill", kinds: [.zip, .archive]),
     ]
+
+    /// What "Best / Balanced / Smallest" mean for this action, or nil if it has no quality choice.
+    var qualityHints: [String]? {
+        switch id {
+        case "mp3": ["~245 kbps", "~190 kbps", "~130 kbps"]
+        case "m4a": FFmpeg.isAvailable ? ["AAC 256 kbps", "AAC 192 kbps", "AAC 128 kbps"] : nil
+        case "mp4": ["H.264 · original size", "H.264 · up to 1080p", "H.264 · up to 720p"]
+        case "hevc": ["HEVC · original size", "HEVC · up to 1080p", "Up to 720p · smallest"]
+        case "gif": ["720 px · 15 fps", "540 px · 12 fps", "400 px · 10 fps"]
+        case "jpg": ["92% · near-lossless", "82% · balanced", "65% · smallest"]
+        case "heic": ["85%", "75%", "60% · smallest"]
+        case "pdf2png": ["3× · print", "2× · sharp", "1× · small"]
+        default: nil
+        }
+    }
 
     static func available(for urls: [URL]) -> [FileAction] {
         let kinds = urls.map(FileKind.of)

@@ -1,4 +1,6 @@
 import AppKit
+import PandaSuggest
+import QuickLookThumbnailing
 import UniformTypeIdentifiers
 
 /// File Tools module controller: entry points from Finder, hotkeys, menu and URL scheme.
@@ -16,7 +18,8 @@ final class FileTools {
         }
     }
 
-    func open(_ urls: [URL]) {
+    /// Opens the File Tools window for these files, with `action` preselected if given.
+    func open(_ urls: [URL], action: String? = nil) {
         guard Modules.isEnabled(.fileTools) else {
             let a = NSAlert()
             a.messageText = "File Tools is turned off"
@@ -27,36 +30,45 @@ final class FileTools {
             if a.runModal() == .alertFirstButtonReturn { Dashboard.show(.fileTools) }
             return
         }
-        FileToolsPanel.show(urls)
+        FileToolsPanel.show(urls, action: action)
     }
 
-    /// Runs one action straight away (Finder quick actions): toast while working,
-    /// then Finder comes forward with the results selected.
+    /// Runs one action straight away (Finder's MacPanda menu): a small progress window shows
+    /// how far along it is (and can cancel); when done, Finder selects the results.
     func quickRun(_ actionID: String, _ urls: [URL]) {
         Log.event("quick action \(actionID): \(urls.count) item(s)")
-        guard Modules.isEnabled(.fileTools) else { open(urls); return }
-        guard let action = FileAction.all.first(where: { $0.id == actionID }) else { return }
+        guard Modules.isEnabled(.fileTools), let action = FileAction.all.first(where: { $0.id == actionID }) else { open(urls); return }
         let usable = urls.filter { action.kinds.contains(FileKind.of($0)) }
-        guard !usable.isEmpty else {
-            Toast.show("\(action.title) works on \(actionID == "png" ? "images" : "images and PDFs")", symbol: "exclamationmark.triangle", duration: 2.5)
-            return
-        }
-        let what = actionID == "png" ? "Converting to PNG" : "Compressing under \(FileJobs.fmt(Prefs.compressTargetKB * 1000))"
-        Toast.show("\(what)… (\(usable.count) file\(usable.count == 1 ? "" : "s"))", symbol: "hourglass", duration: 60)
+        guard !usable.isEmpty else { open(urls); return }
+        // Needs a choice we can't make (ffmpeg missing): show the window with this action selected.
+        if action.needsFFmpeg && !FFmpeg.isAvailable { open(usable, action: actionID); return }
+        let opts = JobOptions(for: actionID)
+        let title = Suggest.items(for: usable).first { $0.id == actionID }?.title ?? action.title
+        let count = action.together ? 1 : usable.count
+        let before = usable.reduce(Int64(0)) { $0 + FileToolsPanel.size(of: $1) }
+        let hud = JobHUD.show(title: title, total: count)
         let t0 = Date()
-        Task {
+        let progress = ProgressTracker(count: count)
+        let task = Task {
             do {
-                let out = try await FileJobs.run(action, inputs: usable, options: JobOptions()) { _, _ in }
-                let secs = String(format: "%.1f", Date().timeIntervalSince(t0))
-                NSWorkspace.shared.activateFileViewerSelecting(out.outputs)
-                let title = out.outputs.count == 1 ? "✓ \(out.outputs[0].lastPathComponent)" : "✓ \(out.outputs.count) files"
-                Toast.show("\(title) · \(secs) s", symbol: "checkmark.circle.fill",
-                           detail: out.notes.prefix(3).joined(separator: "\n").nilIfEmpty, duration: 4)
-                Log.event("quick action \(actionID) done in \(secs) s: \(out.notes.joined(separator: " | "))")
+                let out = try await FileJobs.run(action, inputs: usable, options: opts) { i, f in
+                    let (done, fraction) = progress.update(i, f)
+                    DispatchQueue.main.async { MainActor.assumeIsolated { hud.update(done: done, fraction: fraction) } }
+                }
+                let secs = Date().timeIntervalSince(t0)
+                let after = out.outputs.reduce(Int64(0)) { $0 + FileToolsPanel.size(of: $1) }
+                NSWorkspace.shared.activateFileViewerSelecting(Array(out.outputs.prefix(200)))
+                hud.finish(ok: true, message: JobHUD.summary(files: out.outputs.count, seconds: secs, before: before, after: after),
+                           detail: out.notes.count == 1 ? out.notes[0] : nil, outputs: out.outputs)
+                Log.event("quick action \(actionID) done in \(String(format: "%.2f", secs)) s, \(out.outputs.count) outputs")
+            } catch is CancellationError {
+                hud.finish(ok: false, message: "Cancelled", detail: nil, outputs: [])
             } catch {
-                Toast.show("\(action.title) failed", symbol: "xmark.octagon", detail: error.localizedDescription, duration: 5)
+                hud.finish(ok: false, message: "\(action.title) failed", detail: error.localizedDescription, outputs: [])
+                Log.event("quick action \(actionID) failed: \(error.localizedDescription)")
             }
         }
+        hud.onCancel = { task.cancel() }
     }
 
     /// Reads the current Finder selection (asks once for permission to talk to Finder).
@@ -107,36 +119,46 @@ final class FileTools {
 
 // MARK: - Panel
 
+/// The File Tools window: what you selected (with previews), the actions that fit it as big
+/// buttons (most likely first), the choices that matter for the picked action (quality, size…),
+/// and a Run button that says exactly what will happen ("Convert 3 videos to MP3").
 @MainActor
 final class FileToolsPanel: NSWindowController, NSWindowDelegate {
     private static var panels: [FileToolsPanel] = []
 
-    static func show(_ urls: [URL]) {
+    static func show(_ urls: [URL], action: String? = nil) {
         // Reuse an idle panel if one is open; otherwise make a new one.
+        let p: FileToolsPanel
         if let idle = panels.first(where: { !$0.isRunning }) {
-            idle.setInputs(urls.isEmpty ? idle.inputs : urls)
-            idle.present()
-            return
+            p = idle
+            p.setInputs(urls.isEmpty ? p.inputs : urls)
+        } else {
+            p = FileToolsPanel(inputs: urls)
+            panels.append(p)
         }
-        let p = FileToolsPanel(inputs: urls)
-        panels.append(p)
+        if let action, let a = p.actions.first(where: { $0.id == action }) { p.pick(a) }
         p.present()
     }
 
     static func closeAll() { panels.forEach { $0.window?.close() } }
 
     private(set) var inputs: [URL] = []
-    private var actions: [FileAction] = []
+    private var actions: [FileAction] = []          // suggested first, then the rest
+    private var suggestions: [Suggest.Item] = []
     private var selected: FileAction?
     private var options = JobOptions()
     private var runTask: Task<Void, Never>?
     private var isRunning: Bool { runTask != nil }
     private var lastOutputs: [URL] = []
+    private var showAll = false
 
     private let content = DropView()
     private let header = NSStackView()
+    private let cards = NSStackView()
+    private let allToggle = NSButton()
     private let actionList = NSStackView()
-    private let optionsBox = NSStackView()
+    private var allScroll: NSScrollView!
+    private let optionsCard = Card()
     private let progress = NSProgressIndicator()
     private let status = NSTextField(wrappingLabelWithString: "")
     private var runButton: NSButton!
@@ -145,11 +167,13 @@ final class FileToolsPanel: NSWindowController, NSWindowDelegate {
     private var observer: NSObjectProtocol?
 
     private init(inputs: [URL]) {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 640),
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 560),
                               styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
         window.title = "File Tools"
         window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        window.isMovableByWindowBackground = true
         window.isReleasedWhenClosed = false
         window.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         super.init(window: window)
@@ -165,8 +189,11 @@ final class FileToolsPanel: NSWindowController, NSWindowDelegate {
 
     private func present() {
         guard let window else { return }
+        fitWindow()
         if SelfTest.isRunning { window.setFrameOrigin(NSPoint(x: -30000, y: -30000)); window.orderBack(nil); return }
+        let wasVisible = window.isVisible
         window.presentOnActiveScreen()
+        if !wasVisible { Motion.popIn(window) }
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -176,15 +203,38 @@ final class FileToolsPanel: NSWindowController, NSWindowDelegate {
         DispatchQueue.main.async { Memory.relieve() }
     }
 
+    /// Grows or shrinks the window to its content, keeping the top edge in place.
+    private func fitWindow() {
+        guard let window, let cv = window.contentView else { return }
+        cv.layoutSubtreeIfNeeded()
+        let h = min(max(cv.fittingSize.height, 420), (window.screen ?? NSScreen.main)?.visibleFrame.height ?? 900)
+        var f = window.frame
+        let newH = h + (f.height - window.contentLayoutRect.height)
+        f.origin.y += f.height - newH
+        f.size.height = newH
+        window.setFrame(f, display: true, animate: window.isVisible && !Motion.reduced)
+    }
+
     // MARK: Layout
 
     private func buildUI() {
         guard let window else { return }
-        content.onDrop = { [weak self] urls in self?.setInputs((self?.inputs ?? []) + urls) }
+        content.onDrop = { [weak self] urls in self?.setInputs((self?.inputs ?? []) + urls); self?.fitWindow() }
 
         header.orientation = .horizontal
         header.alignment = .centerY
-        header.spacing = 12
+        header.spacing = 14
+
+        cards.orientation = .vertical
+        cards.alignment = .leading
+        cards.spacing = 10
+
+        allToggle.bezelStyle = .inline
+        allToggle.isBordered = false
+        allToggle.target = self
+        allToggle.action = #selector(toggleAll)
+        allToggle.font = .systemFont(ofSize: 12, weight: .medium)
+        allToggle.contentTintColor = .secondaryLabelColor
 
         actionList.orientation = .vertical
         actionList.alignment = .leading
@@ -196,19 +246,18 @@ final class FileToolsPanel: NSWindowController, NSWindowDelegate {
         let scroll = NSScrollView()
         scroll.documentView = listDoc
         scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
         scroll.drawsBackground = false
         scroll.translatesAutoresizingMaskIntoConstraints = false
+        allScroll = scroll
         NSLayoutConstraint.activate([
             actionList.leadingAnchor.constraint(equalTo: listDoc.leadingAnchor),
             actionList.trailingAnchor.constraint(equalTo: listDoc.trailingAnchor),
             actionList.topAnchor.constraint(equalTo: listDoc.topAnchor),
             actionList.bottomAnchor.constraint(equalTo: listDoc.bottomAnchor),
             listDoc.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+            scroll.heightAnchor.constraint(equalToConstant: 220),
         ])
-
-        optionsBox.orientation = .vertical
-        optionsBox.alignment = .leading
-        optionsBox.spacing = 8
 
         progress.style = .bar
         progress.isIndeterminate = false
@@ -218,6 +267,7 @@ final class FileToolsPanel: NSWindowController, NSWindowDelegate {
         status.font = .systemFont(ofSize: 12)
         status.textColor = .secondaryLabelColor
         status.maximumNumberOfLines = 4
+        status.preferredMaxLayoutWidth = 300
 
         closeButton = Kit.button("Close") { [weak self] in
             if self?.isRunning == true { self?.runTask?.cancel() } else { self?.window?.close() }
@@ -230,73 +280,83 @@ final class FileToolsPanel: NSWindowController, NSWindowDelegate {
         revealButton.isHidden = true
         runButton = Kit.button("Run", symbol: "play.fill", prominent: true) { [weak self] in self?.start() }
         runButton.keyEquivalent = "\r"
+        runButton.controlSize = .large
         let footer = Kit.hstack([status, Kit.spacer(), revealButton, closeButton, runButton], spacing: 8)
 
-        let stack = Kit.vstack([header, Kit.separator(), Kit.label("Choose an action", size: 12, weight: .semibold, color: .secondaryLabelColor),
-                                scroll, optionsBox, progress, footer], spacing: 12)
-        stack.edgeInsets = NSEdgeInsets(top: 40, left: 20, bottom: 18, right: 20)
+        let stack = Kit.vstack([header, Kit.separator(), cards, allToggle, scroll, optionsCard, progress, footer], spacing: 14)
+        stack.edgeInsets = NSEdgeInsets(top: 36, left: 22, bottom: 20, right: 22)
         stack.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(stack)
         window.contentView = content
+        let inner: CGFloat = -44
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
             stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
             stack.topAnchor.constraint(equalTo: content.topAnchor),
             stack.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 240),
-            scroll.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -40),
-            progress.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -40),
-            footer.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -40),
-            content.widthAnchor.constraint(equalToConstant: 560),
-            content.heightAnchor.constraint(greaterThanOrEqualToConstant: 600),
+            content.widthAnchor.constraint(equalToConstant: 620),
+            header.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: inner),
+            stack.arrangedSubviews[1].widthAnchor.constraint(equalTo: stack.widthAnchor, constant: inner),
+            scroll.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: inner),
+            optionsCard.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: inner),
+            progress.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: inner),
+            footer.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: inner),
         ])
-        for v in [stack.arrangedSubviews[1]] { v.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -40).isActive = true }
     }
 
     private func setInputs(_ urls: [URL]) {
         var seen = Set<String>()
         let previous = inputs
         inputs = urls.filter { seen.insert($0.standardizedFileURL.path).inserted }
-        if previous != inputs { selected = nil }   // fresh files → fresh default (PNG for photos)
+        if previous != inputs { selected = nil }   // fresh files → fresh default
         lastOutputs = []
         revealButton.isHidden = true
         progress.isHidden = true
+        status.stringValue = ""
         rebuildHeader()
         rebuildActions()
     }
 
+    // MARK: Header (previews, name, kinds, size)
+
     private func rebuildHeader() {
         header.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        let icon = NSImageView(image: inputs.first.map { NSWorkspace.shared.icon(forFile: $0.path) }
-                               ?? NSImage(systemSymbolName: "tray.and.arrow.down", accessibilityDescription: nil)!)
-        icon.imageScaling = .scaleProportionallyUpOrDown
-        icon.translatesAutoresizingMaskIntoConstraints = false
-        icon.widthAnchor.constraint(equalToConstant: 44).isActive = true
-        icon.heightAnchor.constraint(equalToConstant: 44).isActive = true
-
+        let thumbs = ThumbStack(urls: Array(inputs.prefix(3)))
         let title: String
         let detail: String
         if inputs.isEmpty {
             title = "Drop files or folders here"
-            detail = "Or right-click files in Finder → Quick Actions / Services → Convert & Split with MacPanda"
+            detail = "Or right-click files in Finder → MacPanda"
         } else {
             title = inputs.count == 1 ? inputs[0].lastPathComponent : "\(inputs.count) items"
-            let kinds = Array(Set(inputs.map { FileKind.of($0).label })).sorted().joined(separator: ", ")
-            let total = inputs.reduce(Int64(0)) { $0 + Self.size(of: $1) }
-            detail = "\(kinds) · \(ByteCountFormatter.string(fromByteCount: total, countStyle: .file))"
+            var counts: [String: Int] = [:]
+            for u in inputs { counts[FileKind.of(u).label, default: 0] += 1 }
+            let kinds = counts.sorted { $0.value > $1.value }.map { $0.value == 1 ? "1 \($0.key)" : "\($0.value) \($0.key)s" }.joined(separator: ", ")
+            detail = inputs.count == 1 ? FileKind.of(inputs[0]).label : kinds
         }
-        let titleLabel = Kit.label(title, size: 15, weight: .semibold)
-        let detailLabel = Kit.wrapping(detail, size: 12, width: 360)
+        let titleLabel = Kit.label(title, size: 16, weight: .semibold)
+        titleLabel.lineBreakMode = .byTruncatingMiddle
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let detailLabel = Kit.label(detail, size: 12, color: .secondaryLabelColor)
         let text = Kit.vstack([titleLabel, detailLabel], spacing: 3)
         let add = Kit.button("Add…", symbol: "plus") { [weak self] in self?.addFiles() }
-        header.addArrangedSubview(icon)
+        header.addArrangedSubview(thumbs)
         header.addArrangedSubview(text)
         header.addArrangedSubview(Kit.spacer())
         header.addArrangedSubview(add)
+        // Total size off the main thread (folders can be big).
+        let urls = inputs
+        guard !urls.isEmpty else { return }
+        Task.detached(priority: .userInitiated) {
+            let total = urls.reduce(Int64(0)) { $0 + FileToolsPanel.size(of: $1) }
+            let s = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+            await MainActor.run { if self.inputs == urls { detailLabel.stringValue = detail + " · " + s } }
+        }
     }
 
-    private static func size(of url: URL) -> Int64 {
-        if FileKind.of(url) == .folder {
+    nonisolated static func size(of url: URL) -> Int64 {
+        var isDir: ObjCBool = false
+        if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
             var total: Int64 = 0
             if let e = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey]) {
                 for case let f as URL in e { total += Int64((try? f.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
@@ -306,53 +366,120 @@ final class FileToolsPanel: NSWindowController, NSWindowDelegate {
         return (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
     }
 
+    // MARK: Actions (suggested cards + all actions)
+
+    private func pick(_ a: FileAction) {
+        selected = a
+        options = JobOptions(for: a.id)
+        rebuildActions()
+        fitWindow()
+    }
+
+    @objc private func toggleAll() { showAll.toggle(); rebuildActions(); fitWindow() }
+
     private func rebuildActions() {
+        cards.arrangedSubviews.forEach { $0.removeFromSuperview() }
         actionList.arrangedSubviews.forEach { $0.removeFromSuperview() }
-        actions = FileAction.available(for: inputs)
+        let available = FileAction.available(for: inputs)
+        suggestions = Suggest.items(for: inputs).filter { s in available.contains { $0.id == s.id } }
+        let suggestedIDs = suggestions.map(\.id)
+        actions = suggestedIDs.compactMap { id in available.first { $0.id == id } } + available.filter { !suggestedIDs.contains($0.id) }
         if selected.map({ s in !actions.contains { $0.id == s.id } }) ?? true {
             selected = FileAction.defaultAction(for: inputs, among: actions)
+            if let s = selected { options = JobOptions(for: s.id) }
         }
+
         if inputs.isEmpty {
-            actionList.addArrangedSubview(Kit.wrapping("Drag files onto this window, or click Add…", size: 13))
+            cards.addArrangedSubview(Kit.wrapping("Drag files onto this window, or click Add…", size: 13))
         } else if actions.isEmpty {
-            actionList.addArrangedSubview(Kit.wrapping("No actions for this combination of files yet. Try selecting files of one type.", size: 13))
-        }
-        for group in FileAction.Group.allCases {
-            let items = actions.filter { $0.group == group }
-            guard !items.isEmpty else { continue }
-            let h = Kit.label(group.rawValue.uppercased(), size: 10.5, weight: .semibold, color: .tertiaryLabelColor)
-            actionList.addArrangedSubview(h)
-            actionList.setCustomSpacing(6, after: h)
-            for a in items {
-                let row = ActionRow(action: a, selected: a.id == selected?.id,
-                                    warning: a.needsFFmpeg && !FFmpeg.isAvailable ? "Needs ffmpeg" : nil) { [weak self] in
-                    self?.selected = a
-                    self?.rebuildActions()
-                }
-                actionList.addArrangedSubview(row)
-                row.widthAnchor.constraint(equalTo: actionList.widthAnchor).isActive = true
+            cards.addArrangedSubview(Kit.wrapping("No actions for this combination of files yet. Try selecting files of one type.", size: 13))
+        } else {
+            cards.addArrangedSubview(Kit.label("SUGGESTED", size: 10.5, weight: .semibold, color: .tertiaryLabelColor))
+            let shown = suggestions.isEmpty ? Array(actions.prefix(3)).map { Suggest.Item(id: $0.id, title: $0.title, symbol: $0.symbol, asksFirst: false) } : suggestions
+            var row: [NSView] = []
+            for s in shown {
+                guard let a = actions.first(where: { $0.id == s.id }) else { continue }
+                let card = ActionCard(title: s.title, symbol: s.symbol, selected: a.id == selected?.id,
+                                      badge: a.needsFFmpeg && !FFmpeg.isAvailable ? "needs ffmpeg" : nil) { [weak self] in self?.pick(a) }
+                row.append(card)
+                if row.count == 3 { cards.addArrangedSubview(Kit.hstack(row, spacing: 10)); row = [] }
             }
-            if let last = actionList.arrangedSubviews.last { actionList.setCustomSpacing(14, after: last) }
+            if !row.isEmpty { cards.addArrangedSubview(Kit.hstack(row, spacing: 10)) }
+        }
+
+        let others = actions.count - suggestions.count
+        allToggle.isHidden = inputs.isEmpty || others <= 0
+        allToggle.title = showAll ? "Hide other actions ▴" : "All actions (\(actions.count)) ▾"
+        allScroll.isHidden = !showAll || inputs.isEmpty
+        if showAll {
+            for group in FileAction.Group.allCases {
+                let items = actions.filter { $0.group == group }
+                guard !items.isEmpty else { continue }
+                let h = Kit.label(group.rawValue.uppercased(), size: 10.5, weight: .semibold, color: .tertiaryLabelColor)
+                actionList.addArrangedSubview(h)
+                for a in items {
+                    let row = ActionRow(action: a, selected: a.id == selected?.id,
+                                        warning: a.needsFFmpeg && !FFmpeg.isAvailable ? "Needs ffmpeg" : nil) { [weak self] in self?.pick(a) }
+                    actionList.addArrangedSubview(row)
+                    row.widthAnchor.constraint(equalTo: actionList.widthAnchor).isActive = true
+                }
+                if let last = actionList.arrangedSubviews.last { actionList.setCustomSpacing(12, after: last) }
+            }
         }
         rebuildOptions()
     }
 
+    /// What the Run button says: "Convert 3 videos to MP3", "Compress to a size", …
+    private var runTitle: String {
+        guard let a = selected else { return "Run" }
+        let t = suggestions.first { $0.id == a.id }?.title ?? a.title
+        return t.replacingOccurrences(of: "…", with: "")
+    }
+
+    // MARK: Options
+
     private func rebuildOptions() {
-        optionsBox.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        optionsCard.stack.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        runButton.title = runTitle
         runButton.isEnabled = selected != nil && !inputs.isEmpty && !isRunning
-        guard let a = selected else { return }
+        guard let a = selected, !inputs.isEmpty else { optionsCard.isHidden = true; return }
+        optionsCard.isHidden = false
         if a.needsFFmpeg && !FFmpeg.isAvailable {
             runButton.isEnabled = false
             let install = Kit.button(FileTools.shared.installingFFmpeg ? "Installing ffmpeg…" : "Install ffmpeg (free)",
                                      symbol: "arrow.down.circle", prominent: true) { FileTools.shared.installFFmpeg() }
             install.isEnabled = !FileTools.shared.installingFFmpeg
-            optionsBox.addArrangedSubview(Kit.hstack([Kit.wrapping("\(a.title) uses ffmpeg, the free open-source media engine. MacPanda installs it with Homebrew in one click.", size: 12, width: 300), Kit.spacer(), install]))
+            optionsCard.add(Kit.hstack([Kit.wrapping("\(a.title) uses ffmpeg, the free open-source media engine. MacPanda installs it with Homebrew in one click.", size: 12, width: 330), Kit.spacer(), install]))
             return
+        }
+        func row(_ label: String, _ control: NSView, _ hint: String? = nil) {
+            let l = Kit.label(label, size: 12.5, weight: .medium)
+            l.translatesAutoresizingMaskIntoConstraints = false
+            l.widthAnchor.constraint(equalToConstant: 92).isActive = true
+            var views: [NSView] = [l, control]
+            if let hint { views.append(Kit.label(hint, size: 11.5, color: .secondaryLabelColor)) }
+            optionsCard.add(Kit.hstack(views, spacing: 10))
+        }
+        if let hints = a.qualityHints {
+            let seg = NSSegmentedControl(labels: ["Best", "Balanced", "Smallest"], trackingMode: .selectOne, target: nil, action: nil)
+            seg.selectedSegment = min(max(options.quality, 0), 2)
+            let hintLabel = Kit.label(hints[seg.selectedSegment], size: 11.5, color: .secondaryLabelColor)
+            let handler = SegmentHandler { [weak self] i in
+                self?.options.quality = i
+                hintLabel.stringValue = hints[i]
+            }
+            seg.target = handler
+            seg.action = #selector(SegmentHandler.changed(_:))
+            objc_setAssociatedObject(seg, &SegmentHandler.key, handler, .OBJC_ASSOCIATION_RETAIN)
+            let l = Kit.label("Quality", size: 12.5, weight: .medium)
+            l.translatesAutoresizingMaskIntoConstraints = false
+            l.widthAnchor.constraint(equalToConstant: 92).isActive = true
+            optionsCard.add(Kit.hstack([l, seg, hintLabel], spacing: 10))
         }
         for opt in a.options {
             switch opt {
             case .sizeMB:
-                optionsBox.addArrangedSubview(Kit.hstack([Kit.label("Max size per part"), Kit.number(options.sizeMB) { [weak self] in self?.options.sizeMB = $0 }, Kit.label("MB", color: .secondaryLabelColor)]))
+                row("Part size", Kit.hstack([Kit.number(options.sizeMB) { [weak self] in self?.options.sizeMB = $0 }, Kit.label("MB max", color: .secondaryLabelColor)]))
             case .sizeOrRows:
                 let mode = Kit.popup(["By size", a.id == "csvsplit" ? "By rows" : "By lines"], selected: options.splitByRows ? 1 : 0) { [weak self] i in
                     self?.options.splitByRows = i == 1
@@ -362,12 +489,11 @@ final class FileToolsPanel: NSWindowController, NSWindowDelegate {
                     ? Kit.hstack([Kit.number(Double(options.rows), width: 90) { [weak self] in self?.options.rows = Int($0) },
                                   Kit.label(a.id == "csvsplit" ? "rows per file (+ header)" : "lines per file", color: .secondaryLabelColor)])
                     : Kit.hstack([Kit.number(options.sizeMB) { [weak self] in self?.options.sizeMB = $0 }, Kit.label("MB per file", color: .secondaryLabelColor)])
-                optionsBox.addArrangedSubview(Kit.hstack([Kit.label("Split"), mode, field]))
+                row("Split", Kit.hstack([mode, field]))
             case .pages:
-                optionsBox.addArrangedSubview(Kit.hstack([Kit.label("Pages per file"), Kit.number(Double(options.pages)) { [weak self] in self?.options.pages = Int($0) }]))
+                row("Pages", Kit.hstack([Kit.number(Double(options.pages)) { [weak self] in self?.options.pages = Int($0) }, Kit.label("per file", color: .secondaryLabelColor)]))
             case .mp3Quality:
-                optionsBox.addArrangedSubview(Kit.hstack([Kit.label("Quality"),
-                    Kit.popup(["Highest (~245 kbps)", "Standard (~190 kbps)", "Small (~130 kbps)"], selected: options.mp3Quality) { [weak self] in self?.options.mp3Quality = $0 }]))
+                break
             case .targetSize:
                 let presets = CompressPreset.all
                 let idx = presets.firstIndex { $0.kb == options.targetKB }
@@ -376,24 +502,55 @@ final class FileToolsPanel: NSWindowController, NSWindowDelegate {
                     if i < presets.count { self.options.targetKB = presets[i].kb } else if idx != nil { self.options.targetKB = 300 }
                     self.rebuildOptions()
                 }
-                var row: [NSView] = [Kit.label("Make each file under"), popup]
+                var views: [NSView] = [popup]
                 if idx == nil {
-                    row += [Kit.number(Double(options.targetKB), width: 70) { [weak self] in self?.options.targetKB = max(20, Int($0)) },
-                            Kit.label("KB", color: .secondaryLabelColor)]
+                    views += [Kit.number(Double(options.targetKB), width: 70) { [weak self] in self?.options.targetKB = max(20, Int($0)) },
+                              Kit.label("KB", color: .secondaryLabelColor)]
                 }
-                optionsBox.addArrangedSubview(Kit.hstack(row))
+                row("Under", Kit.hstack(views))
             case .compressFormat:
                 guard inputs.contains(where: { FileKind.of($0) == .image }) else { continue }
-                optionsBox.addArrangedSubview(Kit.hstack([Kit.label("Images as"),
-                    Kit.popup(["JPEG — smallest, accepted by every portal", "Keep original format (PNG shrinks by resizing)"],
-                              selected: options.keepFormat ? 1 : 0) { [weak self] in self?.options.keepFormat = $0 == 1 }]))
+                row("Images as", Kit.popup(["JPEG · smallest, accepted everywhere", "Keep the original format"],
+                                           selected: options.keepFormat ? 1 : 0) { [weak self] in self?.options.keepFormat = $0 == 1 })
             case .maxImage:
-                optionsBox.addArrangedSubview(Kit.hstack([Kit.label("Longest side"), Kit.number(Double(options.maxImage)) { [weak self] in self?.options.maxImage = Int($0) }, Kit.label("px", color: .secondaryLabelColor)]))
+                let sizes = [800, 1280, 1600, 2048, 3000, 4096]
+                let i = sizes.firstIndex(of: options.maxImage)
+                row("Longest side", Kit.hstack([Kit.popup(sizes.map { "\($0) px" } + (i == nil ? ["\(options.maxImage) px"] : []),
+                                                          selected: i ?? sizes.count) { [weak self] k in if k < sizes.count { self?.options.maxImage = sizes[k] } }]))
             }
         }
-        let dest = Prefs.fileOutputFolder.map { "Results go to \($0.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))" }
-            ?? "Results are saved next to the originals"
-        optionsBox.addArrangedSubview(Kit.label(dest, size: 11, color: .tertiaryLabelColor))
+        // Where results go
+        let dests = ["Next to the originals", "Downloads", "Choose a folder…"]
+        let current = Prefs.fileOutputFolder
+        let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+        var labels = dests
+        var sel = 0
+        if let current {
+            if current.standardizedFileURL == downloads?.standardizedFileURL { sel = 1 }
+            else { labels.insert((current.path as NSString).abbreviatingWithTildeInPath, at: 2); sel = 2 }
+        }
+        row("Save to", Kit.popup(labels, selected: sel) { [weak self] i in
+            switch labels[i] {
+            case dests[0]: Prefs.fileOutputFolder = nil
+            case dests[1]: Prefs.fileOutputFolder = downloads
+            case dests[2]: self?.chooseFolder()
+            default: break
+            }
+            self?.rebuildOptions()
+        })
+    }
+
+    private func chooseFolder() {
+        guard let window else { return }
+        let p = NSOpenPanel()
+        p.canChooseFiles = false
+        p.canChooseDirectories = true
+        p.canCreateDirectories = true
+        p.prompt = "Save Here"
+        p.beginSheetModal(for: window) { [weak self] r in
+            if r == .OK, let u = p.url { Prefs.fileOutputFolder = u }
+            self?.rebuildOptions()
+        }
     }
 
     private func addFiles() {
@@ -405,6 +562,7 @@ final class FileToolsPanel: NSWindowController, NSWindowDelegate {
         panel.beginSheetModal(for: window) { [weak self] r in
             guard r == .OK, let self else { return }
             self.setInputs(self.inputs + panel.urls)
+            self.fitWindow()
         }
     }
 
@@ -412,10 +570,11 @@ final class FileToolsPanel: NSWindowController, NSWindowDelegate {
 
     private func start() {
         guard let action = selected, !inputs.isEmpty, !isRunning else { return }
-        options.remember()
+        options.remember(actionID: action.id)
         let inputs = self.inputs
         let opts = options
         let itemCount = action.together ? 1 : inputs.count
+        let tracker = ProgressTracker(count: itemCount)
         let t0 = Date()
         progress.isHidden = false
         progress.doubleValue = 0
@@ -423,26 +582,27 @@ final class FileToolsPanel: NSWindowController, NSWindowDelegate {
         runButton.isEnabled = false
         closeButton.title = "Cancel"
         status.textColor = .secondaryLabelColor
-        status.stringValue = "\(action.title)…"
-        Log.event("file tools: \(action.id) on \(inputs.count) item(s)")
+        status.stringValue = "\(runTitle)…"
+        Log.event("file tools: \(action.id) on \(inputs.count) item(s), quality \(opts.quality)")
+        let before = inputs.reduce(Int64(0)) { $0 + Self.size(of: $1) }
 
         runTask = Task { [weak self] in
             do {
                 let outcome = try await FileJobs.run(action, inputs: inputs, options: opts) { index, fraction in
+                    let (done, overall) = tracker.update(index, fraction)
                     DispatchQueue.main.async {
                         MainActor.assumeIsolated {
                             guard let self else { return }
-                            self.progress.doubleValue = (Double(index) + min(max(fraction, 0), 1)) / Double(itemCount)
-                            if !action.together, itemCount > 1 {
-                                self.status.stringValue = "\(action.title): \(inputs[index].lastPathComponent) (\(index + 1)/\(itemCount))"
-                            }
+                            self.progress.doubleValue = overall
+                            if itemCount > 1 { self.status.stringValue = "\(done) of \(itemCount) done · \(Int(overall * 100))%" }
                         }
                     }
                 }
                 guard let self else { return }
                 let secs = Date().timeIntervalSince(t0)
-                self.finish(ok: true, message: "✓ Done in \(String(format: "%.1f", secs)) s — \(outcome.outputs.count) file\(outcome.outputs.count == 1 ? "" : "s") created"
-                            + (outcome.notes.isEmpty ? "" : "\n" + outcome.notes.joined(separator: "\n")), outputs: outcome.outputs)
+                let after = outcome.outputs.reduce(Int64(0)) { $0 + Self.size(of: $1) }
+                let head = "✓ " + JobHUD.summary(files: outcome.outputs.count, seconds: secs, before: before, after: after)
+                self.finish(ok: true, message: head + (outcome.notes.isEmpty ? "" : "\n" + outcome.notes.prefix(4).joined(separator: "\n")), outputs: outcome.outputs)
                 Log.event("file tools: \(action.id) done in \(String(format: "%.2f", secs)) s, \(outcome.outputs.count) outputs")
             } catch is CancellationError {
                 self?.finish(ok: false, message: "Cancelled.", outputs: [])
@@ -474,10 +634,11 @@ final class FileToolsPanel: NSWindowController, NSWindowDelegate {
                 window?.makeKeyAndOrderFront(nil)
             }
         }
+        fitWindow()
         Memory.relieve()
     }
 
-    // Test hook
+    // Test hooks
     func runForTesting(_ id: String, options o: JobOptions) async -> (Bool, String, [URL]) {
         guard let a = actions.first(where: { $0.id == id }) else { return (false, "not offered", []) }
         do {
@@ -488,8 +649,106 @@ final class FileToolsPanel: NSWindowController, NSWindowDelegate {
 
     var offeredActionIDs: [String] { actions.map(\.id) }
     var selectedActionID: String? { selected?.id }
-    static func testPanel(_ urls: [URL]) -> FileToolsPanel { let p = FileToolsPanel(inputs: urls); panels.append(p); return p }
+    static func testPanel(_ urls: [URL]) -> FileToolsPanel { let p = FileToolsPanel(inputs: urls); panels.append(p); p.fitWindow(); return p }
     var windowForTesting: NSWindow? { window }
+    static var frontForDemo: NSWindow? { panels.last?.window }
+}
+
+/// Target for a segmented control's action (kept alive by the control).
+final class SegmentHandler: NSObject {
+    nonisolated(unsafe) static var key = 0
+    let onChange: @MainActor (Int) -> Void
+    init(_ onChange: @escaping @MainActor (Int) -> Void) { self.onChange = onChange }
+    @objc func changed(_ sender: NSSegmentedControl) { let i = sender.selectedSegment; MainActor.assumeIsolated { onChange(i) } }
+}
+
+/// A suggested action: icon over a short title, as a big clickable tile.
+final class ActionCard: NSControl {
+    private let titleText: String
+    private let symbol: String
+    private let isSelected: Bool
+    private let badge: String?
+    private let onPick: @MainActor () -> Void
+    private var hovering = false { didSet { needsDisplay = true } }
+
+    init(title: String, symbol: String, selected: Bool, badge: String?, onPick: @escaping @MainActor () -> Void) {
+        titleText = title; self.symbol = symbol; isSelected = selected; self.badge = badge; self.onPick = onPick
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        widthAnchor.constraint(equalToConstant: 185).isActive = true
+        heightAnchor.constraint(equalToConstant: 74).isActive = true
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil))
+        setAccessibilityRole(.radioButton)
+        setAccessibilityLabel(title)
+        toolTip = title
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let r = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let path = NSBezierPath(roundedRect: r, xRadius: 12, yRadius: 12)
+        let accent = NSColor.controlAccentColor
+        (isSelected ? accent.withAlphaComponent(0.2) : hovering ? Kit.cardBG.blended(withFraction: 0.35, of: .labelColor)?.withAlphaComponent(0.5) ?? Kit.cardBG : Kit.cardBG).setFill()
+        path.fill()
+        (isSelected ? accent.withAlphaComponent(0.8) : Kit.cardBorder).setStroke()
+        path.lineWidth = isSelected ? 1.5 : 1
+        path.stroke()
+        if let img = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 17, weight: .medium).applying(.init(paletteColors: [isSelected ? accent : .secondaryLabelColor]))) {
+            img.draw(in: NSRect(x: 14, y: 12, width: img.size.width, height: img.size.height))
+        }
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        NSAttributedString(string: titleText, attributes: [.font: NSFont.systemFont(ofSize: 12.5, weight: .semibold),
+                                                          .foregroundColor: NSColor.labelColor, .paragraphStyle: style])
+            .draw(with: NSRect(x: 14, y: 36, width: bounds.width - 24, height: 34), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+        if let badge {
+            NSAttributedString(string: badge, attributes: [.font: NSFont.systemFont(ofSize: 10, weight: .medium), .foregroundColor: NSColor.systemOrange])
+                .draw(at: NSPoint(x: bounds.width - 12 - (badge as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 10, weight: .medium)]).width, y: 12))
+        }
+    }
+    override func mouseEntered(with event: NSEvent) { hovering = true }
+    override func mouseExited(with event: NSEvent) { hovering = false }
+    override func mouseUp(with event: NSEvent) { if bounds.contains(convert(event.locationInWindow, from: nil)) { onPick() } }
+    override func accessibilityPerformPress() -> Bool { onPick(); return true }
+}
+
+/// Up to three file previews, fanned out (QuickLook thumbnails, loaded in the background).
+final class ThumbStack: NSView {
+    init(urls: [URL]) {
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+        widthAnchor.constraint(equalToConstant: 64).isActive = true
+        heightAnchor.constraint(equalToConstant: 56).isActive = true
+        let list = urls.isEmpty ? [] : urls
+        if list.isEmpty {
+            let v = NSImageView(image: NSImage(systemSymbolName: "tray.and.arrow.down", accessibilityDescription: nil) ?? NSImage())
+            v.symbolConfiguration = .init(pointSize: 30, weight: .light)
+            v.contentTintColor = .secondaryLabelColor
+            v.frame = NSRect(x: 8, y: 4, width: 48, height: 48)
+            addSubview(v)
+            return
+        }
+        for (i, u) in list.enumerated().reversed() {
+            let v = NSImageView(image: NSWorkspace.shared.icon(forFile: u.path))
+            v.imageScaling = .scaleProportionallyUpOrDown
+            let off = CGFloat(i) * 6
+            v.frame = NSRect(x: off, y: off / 2, width: 52 - off / 2, height: 52 - off / 2)
+            v.wantsLayer = true
+            v.layer?.shadowOpacity = 0.25
+            v.layer?.shadowRadius = 3
+            v.layer?.shadowOffset = .init(width: 0, height: -1)
+            addSubview(v)
+            let req = QLThumbnailGenerator.Request(fileAt: u, size: CGSize(width: 52, height: 52),
+                                                   scale: NSScreen.main?.backingScaleFactor ?? 2, representationTypes: .thumbnail)
+            QLThumbnailGenerator.shared.generateBestRepresentation(for: req) { rep, _ in
+                guard let img = rep?.nsImage else { return }
+                DispatchQueue.main.async { v.image = img }
+            }
+        }
+    }
+    required init?(coder: NSCoder) { fatalError() }
 }
 
 /// Selectable row: icon, title, subtitle. Drawn manually for consistent alignment.

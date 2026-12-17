@@ -72,7 +72,8 @@ else
   [[ "${MACPANDA_UNIVERSAL:-0}" == "1" ]] && ARCH_FLAGS=(--arch arm64 --arch x86_64)   # needs full Xcode
   if ! { swift build -c release --product "$APP" ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} \
          && swift build -c release --product macpanda-battery-helper ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} \
-         && swift build -c release --product macpanda-statusline ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"}; } >"$LOG" 2>&1; then
+         && swift build -c release --product macpanda-statusline ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} \
+         && swift build -c release --product macpanda-finder ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"}; } >"$LOG" 2>&1; then
     grep -E "error:" "$LOG" | head -20 >&2 || tail -30 "$LOG" >&2
     die "Build failed — full log: build/build.log"
   fi
@@ -92,9 +93,16 @@ else
   # The Claude Code status-line bridge. (The login agent is written by MacPanda itself on first launch.)
   cp "$BIN_DIR/macpanda-statusline" "$APP_SRC/Contents/MacOS/macpanda-statusline"
   strip -x "$APP_SRC/Contents/MacOS/macpanda-statusline" 2>/dev/null || true
+  # Finder extension: the "MacPanda ▸" item in Finder's right-click menu.
+  APPEX="$APP_SRC/Contents/PlugIns/MacPandaFinder.appex"
+  mkdir -p "$APPEX/Contents/MacOS"
+  cp "$BIN_DIR/macpanda-finder" "$APPEX/Contents/MacOS/macpanda-finder"
+  strip -x "$APPEX/Contents/MacOS/macpanda-finder" 2>/dev/null || true
+  cp "$ROOT/Resources/FinderExtension/Info.plist" "$APPEX/Contents/Info.plist"
   cp "$ROOT/Resources/AppIcon.icns" "$APP_SRC/Contents/Resources/AppIcon.icns"
   if [[ -n "${MACPANDA_VERSION:-}" ]]; then
     /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${MACPANDA_VERSION#v}" "$APP_SRC/Contents/Info.plist"
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${MACPANDA_VERSION#v}" "$APPEX/Contents/Info.plist"
   fi
   strip -x "$APP_SRC/Contents/MacOS/$APP" 2>/dev/null || true
 
@@ -116,6 +124,8 @@ else
     "$APP_SRC/Contents/MacOS/macpanda-statusline" >/dev/null 2>&1 || die "Code signing the status-line bridge failed."
   codesign --force --sign "$IDENTITY" ${KC_ARGS[@]+"${KC_ARGS[@]}"} --identifier "com.macpanda.battery-helper" --timestamp=none \
     "$APP_SRC/Contents/Library/LaunchServices/macpanda-battery-helper" >/dev/null 2>&1 || die "Code signing the battery helper failed."
+  codesign --force --sign "$IDENTITY" ${KC_ARGS[@]+"${KC_ARGS[@]}"} --identifier "com.macpanda.app.finder" --timestamp=none \
+    --entitlements "$ROOT/Resources/FinderExtension/entitlements.plist" "$APPEX" >/dev/null 2>&1 || die "Code signing the Finder extension failed."
   codesign --force --sign "$IDENTITY" ${KC_ARGS[@]+"${KC_ARGS[@]}"} --identifier "$BUNDLE_ID" --timestamp=none "$APP_SRC" >/dev/null 2>&1 \
     || die "Code signing failed (identity: $IDENTITY)."
   if [[ "$IDENTITY" == "-" ]]; then ok "Signed (ad-hoc)"; else ok "Signed with: $IDENTITY"; fi
@@ -157,9 +167,13 @@ fi
 # Spotlight (⌘Space → MacPanda) and Finder's right-click menu, right away.
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$DEST/$APP.app" >/dev/null 2>&1 || true
 mdimport "$DEST/$APP.app" >/dev/null 2>&1 || true
-for svc in "Convert & Split with MacPanda - openFileTools" "Convert to PNG with MacPanda - quickPNG" "Compress with MacPanda - quickCompress"; do
-  defaults write pbs NSServicesStatus -dict-add "$BUNDLE_ID - $svc" \
-    '{ "enabled_context_menu" = 1; "enabled_services_menu" = 1; "presentation_modes" = { ContextMenu = 1; ServicesMenu = 1; }; }' >/dev/null 2>&1 || true
+# The Finder extension (MacPanda ▸ in the right-click menu): register and switch it on.
+APPEX_DEST="$DEST/$APP.app/Contents/PlugIns/MacPandaFinder.appex"
+pluginkit -a "$APPEX_DEST" >/dev/null 2>&1 || true
+pluginkit -e use -i com.macpanda.app.finder >/dev/null 2>&1 || true
+# Older versions added three Services; there's one now ("MacPanda…"), shown only where the extension isn't.
+for svc in "Convert to PNG with MacPanda - quickPNG" "Compress with MacPanda - quickCompress" "Convert & Split with MacPanda - openFileTools"; do
+  defaults write pbs NSServicesStatus -dict-add "$BUNDLE_ID - $svc" '{ "enabled_context_menu" = 0; "enabled_services_menu" = 0; }' >/dev/null 2>&1 || true
 done
 /System/Library/CoreServices/pbs -update >/dev/null 2>&1 || true
 ok "Installed to $DEST/$APP.app (Spotlight + Finder menu registered)"

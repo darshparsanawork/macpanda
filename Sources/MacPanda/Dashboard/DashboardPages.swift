@@ -1,4 +1,5 @@
 import AppKit
+import FinderSync
 import ServiceManagement
 
 /// Builders for each Dashboard page. Pages are rebuilt on every change, so they're plain functions.
@@ -214,21 +215,21 @@ enum DashboardPages {
 
         let how = Card(title: "How to use")
         let steps = [
-            ("1.circle.fill", "In Finder, select one or more files or folders."),
-            ("2.circle.fill", "Right-click → Quick Actions (or Services) → Convert & Split with MacPanda."),
-            ("3.circle.fill", "Pick what to do (photos start on Convert to PNG). Results appear next to the originals, already selected in Finder."),
-            ("bolt.circle.fill", "Faster: right-click → Convert to PNG with MacPanda, or Compress with MacPanda. One click, no window."),
+            ("1.circle.fill", "In Finder, select one file or many (an MP4, 20 photos, a folder…)."),
+            ("2.circle.fill", "Right-click → MacPanda. It lists what fits: Convert to MP3, Compress video, Make a GIF, Convert 20 images to PNG…"),
+            ("3.circle.fill", "Click one: it runs right away, several files at once, and Finder selects the results. Items with … ask first (size, quality)."),
+            ("slider.horizontal.3", "MacPanda → More options… opens the File Tools window: Best / Balanced / Smallest quality, sizes, and where to save."),
         ]
         for (sym, text) in steps {
             how.add(Kit.hstack([Kit.symbol(sym, size: 16, color: ModuleID.fileTools.tint), Kit.wrapping(text, size: 12.5, color: .labelColor, width: 540)], spacing: 10))
         }
-        how.add(Kit.hstack([
-            Kit.button("Open File Tools", symbol: "tray.and.arrow.down", prominent: true) { FileTools.shared.open([]) },
-            Kit.button("Refresh Finder menu", symbol: "arrow.clockwise") {
-                NSUpdateDynamicServices()
-                Toast.show("Finder menu refreshed", symbol: "checkmark.circle.fill")
-            },
-        ]))
+        let finderOn = FinderMenu.isEnabled
+        how.add(SettingRow("Finder menu", detail: finderOn ? "On: right-click files in Finder → MacPanda"
+                                                           : "Off: switch on the MacPanda Finder extension to get the right-click menu",
+                           symbol: finderOn ? "checkmark.circle.fill" : "exclamationmark.circle",
+                           control: finderOn ? Kit.button("Settings…") { FIFinderSyncController.showExtensionManagementInterface() }
+                                             : Kit.button("Turn On", prominent: true) { FinderMenu.enable() }))
+        how.add(Kit.hstack([Kit.button("Open File Tools", symbol: "tray.and.arrow.down", prominent: true) { FileTools.shared.open([]) }]))
         views.append(how)
 
         let shortcuts = Card(title: "Shortcuts", subtitle: "Optional. Use the Finder selection without right-clicking.")
@@ -251,7 +252,7 @@ enum DashboardPages {
         defaults.add(SettingRow("Split size", detail: "CSV, ZIP and file splitting", control: Kit.hstack([Kit.number(Prefs.splitSizeMB) { Prefs.splitSizeMB = $0 }, Kit.label("MB", color: .secondaryLabelColor)])))
         defaults.add(SettingRow("Rows per CSV part", control: Kit.number(Double(Prefs.splitRows), width: 90) { Prefs.splitRows = Int($0) }))
         defaults.add(SettingRow("Pages per PDF part", control: Kit.number(Double(Prefs.splitPages)) { Prefs.splitPages = Int($0) }))
-        defaults.add(SettingRow("MP3 quality", control: Kit.popup(["Highest (~245 kbps)", "Standard (~190 kbps)", "Small (~130 kbps)"], selected: Prefs.mp3Quality) { Prefs.mp3Quality = $0 }))
+        defaults.add(SettingRow("MP3 quality", control: Kit.popup(["Highest (~245 kbps)", "Standard (~190 kbps)", "Small (~130 kbps)"], selected: Prefs.fileQuality("mp3")) { Prefs.mp3Quality = $0; Prefs.setFileQuality("mp3", $0) }))
         let presets = CompressPreset.all
         defaults.add(SettingRow("Compress to size", detail: "Used by \"Compress with MacPanda\" in Finder",
                                 control: Kit.popup(presets.map(\.label) + (presets.contains { $0.kb == Prefs.compressTargetKB } ? [] : ["\(Prefs.compressTargetKB) KB"]),

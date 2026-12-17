@@ -43,14 +43,13 @@ enum Permissions {
                         actionTitle: screenStatus == .missing ? "Allow…" : screenStatus == .needsRelaunch ? "Relaunch MacPanda" : nil,
                         action: screenStatus == .needsRelaunch ? { Setup.relaunchIntoSetup() } : { requestScreenRecording() }))
 
-        // Finder right-click actions (Services): enabled by the installer; refreshable here.
-        out.append(Item(id: "finder-menu", title: "Finder right-click actions",
-                        why: "\"Convert to PNG\", \"Compress\" and \"Convert & Split\" in Finder's right-click menu (under Quick Actions / Services).",
-                        symbol: "contextualmenu.and.cursorarrow", status: Modules.isEnabled(.fileTools) ? .granted : .notNeeded,
-                        required: false, actionTitle: Modules.isEnabled(.fileTools) ? "Refresh" : nil, action: {
-                            NSUpdateDynamicServices()
-                            Toast.show("Finder menu refreshed", symbol: "checkmark.circle.fill")
-                        }))
+        // Finder extension: the "MacPanda ▸" right-click menu. Switched on by the installer.
+        let finderOn = FinderMenu.isEnabled
+        out.append(Item(id: "finder-menu", title: "Finder right-click menu",
+                        why: "\"MacPanda\" in Finder's right-click menu, with the actions that fit the files you selected.",
+                        symbol: "contextualmenu.and.cursorarrow",
+                        status: !Modules.isEnabled(.fileTools) ? .notNeeded : finderOn ? .granted : .missing,
+                        required: false, actionTitle: Modules.isEnabled(.fileTools) && !finderOn ? "Turn On" : nil, action: { FinderMenu.enable() }))
 
         // Automation → Finder: only for the optional "use Finder selection" shortcut.
         let finderStatus = finderAutomationStatus()

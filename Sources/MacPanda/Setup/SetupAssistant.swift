@@ -322,7 +322,7 @@ final class Setup: NSWindowController, NSWindowDelegate {
         let tips: [(String, String, String)] = [
             ("pawprint", "Click 🐼 in the menu bar", "Your pinned tools, battery and Link Cleaner. Right-click it for the full menu."),
             ("camera.viewfinder", "Capture anything", (ShortcutStore.shortcut(for: .area).map { "\($0.display) area · " } ?? "") + "works on every connected display"),
-            ("contextualmenu.and.cursorarrow", "Right-click files in Finder", "Convert to PNG, Compress, or Convert & Split"),
+            ("contextualmenu.and.cursorarrow", "Right-click files in Finder → MacPanda", "Convert to MP3 or PNG, compress, split, merge: whatever fits the files"),
             ("gearshape", "Change anything later", "The Dashboard: click ⚙ in the panel, or open MacPanda from Spotlight"),
         ]
         for (s, t, d) in tips { card.add(SettingRow(t, detail: d, symbol: s, control: NSView())) }

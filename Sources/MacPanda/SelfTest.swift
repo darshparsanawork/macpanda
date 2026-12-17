@@ -1,4 +1,5 @@
 import AppKit
+import PandaSuggest
 import PDFKit
 
 /// `MacPanda --selftest <dir>` — exercises the whole pipeline headlessly (no Screen Recording,
@@ -323,6 +324,26 @@ enum SelfTest {
         check(ph.selectedActionID == "png" && ph.offeredActionIDs.first == "png", "HEIC opens with Convert to PNG preselected (top)",
               ph.offeredActionIDs.prefix(4).joined(separator: ","))
         check(panel([png]).selectedActionID == "compress", "PNG opens with Compress preselected", panel([png]).selectedActionID ?? "-")
+
+        // Finder menu suggestions (shared with the Finder extension)
+        let vids = Suggest.items(for: [URL(fileURLWithPath: "/tmp/a.mp4"), URL(fileURLWithPath: "/tmp/b.mov")])
+        check(vids.first?.id == "mp3" && vids.first?.title == "Convert 2 videos to MP3", "Finder menu: videos → MP3 first, bulk title",
+              vids.prefix(4).map(\.title).joined(separator: " · "))
+        let photos = Suggest.items(for: (1...5).map { URL(fileURLWithPath: "/tmp/p\($0).heic") })
+        check(photos.first?.title == "Convert 5 images to PNG" && photos.contains { $0.id == "img2pdf" }, "Finder menu: 5 photos → PNG + combine to PDF",
+              photos.prefix(4).map(\.title).joined(separator: " · "))
+
+        // Bulk runs in parallel with unique output names
+        let batchDir = dir.appendingPathComponent("batch", isDirectory: true)
+        try? FileManager.default.createDirectory(at: batchDir, withIntermediateDirectories: true)
+        let batch = (1...8).map { i -> URL in
+            let u = batchDir.appendingPathComponent("shot \(i).heic"); try? FileManager.default.copyItem(at: heic, to: u); return u
+        }
+        let tb = Date()
+        let bulk = try? await FileJobs.run(FileAction.all.first { $0.id == "jpg" }!, inputs: batch, options: JobOptions(for: "jpg")) { _, _ in }
+        let names = Set((bulk?.outputs ?? []).map(\.lastPathComponent))
+        check(names.count == 8 && bulk?.outputs.first?.lastPathComponent == "shot 1.jpg",
+              "bulk: 8 images → JPEG in parallel, ordered, unique names", String(format: "%.2f s, %d-wide", Date().timeIntervalSince(tb), FileJobs.parallelism(for: FileAction.all.first { $0.id == "jpg" }!)))
 
         var t = Date()
         let (ok1, _, outPNG) = await ph.runForTesting("png", options: JobOptions())

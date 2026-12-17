@@ -17,25 +17,50 @@ enum FileJobs {
 
     static func run(_ action: FileAction, inputs: [URL], options o: JobOptions,
                     progress: @escaping ItemProgress) async throws -> Outcome {
-        var outcome = Outcome()
-        if action.together {
-            outcome = try await runTogether(action, inputs, o) { progress(0, $0) }
-        } else {
-            for (i, url) in inputs.enumerated() {
-                try Task.checkCancellation()
-                if action.id == "compress" {
-                    let r = try compress(url, targetBytes: o.targetKB * 1000, keepFormat: o.keepFormat)
-                    outcome.outputs.append(r.url)
-                    outcome.notes.append(r.note)
+        if action.together { return try await runTogether(action, inputs, o) { progress(0, $0) } }
+        // Several files run side by side: as many as the work allows (encoders and disks have limits).
+        let width = min(inputs.count, parallelism(for: action))
+        var results = [Outcome?](repeating: nil, count: inputs.count)
+        try await withThrowingTaskGroup(of: (Int, Outcome).self) { group in
+            var next = 0
+            func launch() {
+                guard next < inputs.count else { return }
+                let i = next, url = inputs[i]
+                next += 1
+                group.addTask {
+                    try Task.checkCancellation()
+                    var one = Outcome()
+                    if action.id == "compress" {
+                        let r = try compress(url, targetBytes: o.targetKB * 1000, keepFormat: o.keepFormat)
+                        one.outputs = [r.url]; one.notes = [r.note]
+                    } else {
+                        one.outputs = try await runOne(action, url, o) { progress(i, $0) }
+                    }
                     progress(i, 1)
-                    continue
+                    return (i, one)
                 }
-                let urls = try await runOne(action, url, o) { progress(i, $0) }
-                outcome.outputs += urls
-                progress(i, 1)
+            }
+            for _ in 0..<width { launch() }
+            while let (i, one) = try await group.next() {
+                results[i] = one
+                launch()
             }
         }
-        return outcome
+        // Keep outputs in the order the files were given.
+        return results.compactMap { $0 }.reduce(into: Outcome()) { $0.outputs += $1.outputs; $0.notes += $1.notes }
+    }
+
+    /// How many files of one action to process at once.
+    static func parallelism(for a: FileAction) -> Int {
+        let cores = max(2, ProcessInfo.processInfo.activeProcessorCount)
+        if ProcessInfo.processInfo.isLowPowerModeEnabled { return 1 }
+        switch a.id {
+        case "png", "jpg", "heic", "resize", "compress": return min(cores, 8)          // ImageIO, CPU-bound
+        case "mp3", "wav", "gif": return max(2, min(cores / 2, 6))                    // one ffmpeg each
+        case "m4a": return FFmpeg.isAvailable ? max(2, min(cores / 2, 6)) : 2
+        case "mp4", "hevc": return 2                                                  // hardware video encoders
+        default: return 2                                                             // disk-bound (split, extract…)
+        }
     }
 
     // MARK: Dispatch
@@ -43,7 +68,7 @@ enum FileJobs {
     private static func runOne(_ a: FileAction, _ src: URL, _ o: JobOptions, _ p: @escaping @Sendable (Double) -> Void) async throws -> [URL] {
         switch a.id {
         case "mp3":
-            let q = ["0", "2", "5"][min(max(o.mp3Quality, 0), 2)]
+            let q = ["0", "2", "5"][min(max(o.quality, 0), 2)]
             return [try await ffmpeg(src, ext: "mp3", ["-vn", "-map", "0:a:0", "-c:a", "libmp3lame", "-q:a", q], p)]
         case "wav":
             if FFmpeg.isAvailable { return [try await ffmpeg(src, ext: "wav", ["-vn", "-map", "0:a:0", "-c:a", "pcm_s16le"], p)] }
@@ -52,20 +77,35 @@ enum FileJobs {
             guard r.status == 0 else { throw FileToolsError.message("WAV conversion of this file needs ffmpeg. \(r.stderr)") }
             return [dst]
         case "gif":
-            let vf = "fps=12,scale='min(720,iw)':-2:flags=lanczos,split[s0][s1];[s0]palettegen=stats_mode=diff[pl];[s1][pl]paletteuse=dither=bayer:bayer_scale=5"
+            let q = min(max(o.quality, 0), 2)
+            let (w, fps) = [(720, 15), (540, 12), (400, 10)][q]
+            let vf = "fps=\(fps),scale='min(\(w),iw)':-2:flags=lanczos,split[s0][s1];[s0]palettegen=stats_mode=diff[pl];[s1][pl]paletteuse=dither=bayer:bayer_scale=5"
             return [try await ffmpeg(src, ext: "gif", ["-vf", vf, "-loop", "0"], p)]
         case "m4a":
+            if FFmpeg.isAvailable {
+                let rate = ["256k", "192k", "128k"][min(max(o.quality, 0), 2)]
+                return [try await ffmpeg(src, ext: "m4a", ["-vn", "-map", "0:a:0", "-c:a", "aac_at", "-b:a", rate], p)]
+            }
             return [try await export(src, ext: "m4a", preset: AVAssetExportPresetAppleM4A, type: .m4a, p)]
         case "mp4":
-            return [try await export(src, ext: "mp4", preset: AVAssetExportPresetHighestQuality, type: .mp4, p)]
+            let preset = [AVAssetExportPresetHighestQuality, AVAssetExportPreset1920x1080, AVAssetExportPreset1280x720][min(max(o.quality, 0), 2)]
+            return [try await export(src, ext: "mp4", preset: preset, type: .mp4, p)]
         case "hevc":
-            return [try await export(src, ext: "mp4", suffix: " (compressed)", preset: AVAssetExportPresetHEVC1920x1080, type: .mp4, p)]
+            let q = min(max(o.quality, 0), 2)
+            if q == 2, FFmpeg.isAvailable {
+                // Smallest: HEVC on the Mac's hardware encoder at 720p.
+                return [try await ffmpeg(src, ext: "mp4", suffix: " (compressed)",
+                                         ["-vf", "scale='min(1280,iw)':-2", "-c:v", "hevc_videotoolbox", "-q:v", "50", "-tag:v", "hvc1",
+                                          "-c:a", "aac_at", "-b:a", "128k", "-movflags", "+faststart"], p)]
+            }
+            let preset = [AVAssetExportPresetHEVCHighestQuality, AVAssetExportPresetHEVC1920x1080, AVAssetExportPreset1280x720][q]
+            return [try await export(src, ext: "mp4", suffix: " (compressed)", preset: preset, type: .mp4, p)]
         case "jpg", "png", "heic":
-            return [try convertImage(src, toExt: a.id, maxPixels: nil)]
+            return [try convertImage(src, toExt: a.id, maxPixels: nil, quality: o.quality)]
         case "resize":
             return [try convertImage(src, toExt: nil, maxPixels: o.maxImage)]
         case "pdf2png":
-            return try pdfToImages(src, p)
+            return try pdfToImages(src, scale: [3.0, 2.0, 1.0][min(max(o.quality, 0), 2)], p)
         case "pdfsplit":
             return try splitPDF(src, every: max(1, o.pages), p)
         case "csvsplit", "textsplit":
@@ -102,16 +142,22 @@ enum FileJobs {
         Prefs.fileOutputFolder ?? src.deletingLastPathComponent()
     }
 
+    /// Names handed out but not written yet (files run in parallel, so two jobs could pick the same name).
+    nonisolated(unsafe) private static var reserved = Set<String>()
+    private static let reserveLock = NSLock()
+
     static func unique(_ url: URL) -> URL {
+        reserveLock.lock(); defer { reserveLock.unlock() }
         let fm = FileManager.default
-        guard fm.fileExists(atPath: url.path) else { return url }
+        func taken(_ u: URL) -> Bool { fm.fileExists(atPath: u.path) || reserved.contains(u.path) }
+        guard taken(url) else { reserved.insert(url.path); return url }
         let dir = url.deletingLastPathComponent()
         let ext = url.pathExtension
         let base = url.deletingPathExtension().lastPathComponent
         for n in 2... {
             let name = ext.isEmpty ? "\(base) \(n)" : "\(base) \(n).\(ext)"
             let candidate = dir.appendingPathComponent(name)
-            if !fm.fileExists(atPath: candidate.path) { return candidate }
+            if !taken(candidate) { reserved.insert(candidate.path); return candidate }
         }
         return url
     }
@@ -134,12 +180,13 @@ enum FileJobs {
 
     // MARK: Media (ffmpeg)
 
-    private static func ffmpeg(_ src: URL, ext: String, _ args: [String], _ p: @escaping @Sendable (Double) -> Void) async throws -> URL {
+    private static func ffmpeg(_ src: URL, ext: String, suffix: String = "", _ args: [String], _ p: @escaping @Sendable (Double) -> Void) async throws -> URL {
         guard let bin = FFmpeg.path else {
             throw FileToolsError.message("This conversion needs ffmpeg. Open MacPanda → File Tools → Install ffmpeg.")
         }
         let duration = await mediaDuration(src)
-        let dst = output(for: src, ext: ext)
+        var dst = output(for: src, ext: ext, suffix: suffix)
+        if dst.path == src.path { dst = output(for: src, ext: ext, suffix: " (converted)") }
         let all = ["-hide_banner", "-nostdin", "-y", "-i", src.path] + args
             + ["-progress", "pipe:1", "-nostats", "-loglevel", "error", dst.path]
         let r = try await Proc.run(bin, all, onStdoutLine: { line in
@@ -202,7 +249,7 @@ enum FileJobs {
 
     // MARK: Images (ImageIO, never decodes more pixels than needed)
 
-    static func convertImage(_ src: URL, toExt: String?, maxPixels: Int?) throws -> URL {
+    static func convertImage(_ src: URL, toExt: String?, maxPixels: Int?, quality: Int = 1) throws -> URL {
         guard let source = CGImageSourceCreateWithURL(src as CFURL, nil) else {
             throw FileToolsError.message("Can't read this image.")
         }
@@ -230,8 +277,9 @@ enum FileJobs {
             throw FileToolsError.message("Can't write \(ext.uppercased()).")
         }
         var outProps: [CFString: Any] = [:]
-        if type == .jpeg { outProps[kCGImageDestinationLossyCompressionQuality] = 0.9 }
-        if type == .heic { outProps[kCGImageDestinationLossyCompressionQuality] = 0.8 }
+        let q = min(max(quality, 0), 2)
+        if type == .jpeg { outProps[kCGImageDestinationLossyCompressionQuality] = [0.92, 0.82, 0.65][q] }
+        if type == .heic { outProps[kCGImageDestinationLossyCompressionQuality] = [0.85, 0.75, 0.6][q] }
         CGImageDestinationAddImage(dest, img, outProps as CFDictionary)
         guard CGImageDestinationFinalize(dest) else { throw FileToolsError.message("Couldn't save the image.") }
         return dst
@@ -239,7 +287,7 @@ enum FileJobs {
 
     // MARK: PDF (PDFKit, page by page)
 
-    private static func pdfToImages(_ src: URL, _ p: @Sendable (Double) -> Void) throws -> [URL] {
+    private static func pdfToImages(_ src: URL, scale: CGFloat = 2, _ p: @Sendable (Double) -> Void) throws -> [URL] {
         guard let doc = PDFDocument(url: src) else { throw FileToolsError.message("Can't open this PDF.") }
         let dir = try outputFolder(for: src, label: "pages")
         let base = src.deletingPathExtension().lastPathComponent
@@ -248,7 +296,6 @@ enum FileJobs {
             try autoreleasepool {
                 guard let page = doc.page(at: i) else { return }
                 let box = page.bounds(for: .mediaBox)
-                let scale: CGFloat = 2
                 let w = Int(box.width * scale), h = Int(box.height * scale)
                 guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
                                           space: CGColorSpace(name: CGColorSpace.sRGB)!,

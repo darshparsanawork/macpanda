@@ -1,4 +1,5 @@
 import AppKit
+import PandaSuggest
 import ImageIO
 import UniformTypeIdentifiers
 
@@ -335,7 +336,6 @@ enum Demo {
     }
 
     private static func files() {
-        let r = Recorder("file-tools")
         let dir = outDir.appendingPathComponent("files", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let img = SelfTest.syntheticScreen(width: 3000, height: 2000)
@@ -346,17 +346,51 @@ enum Demo {
             }
             return u
         }
-        let heic = write("IMG_4821.heic", .heic)
+        func bigFile(_ name: String, mb: UInt64) -> URL {
+            let u = dir.appendingPathComponent(name)
+            FileManager.default.createFile(atPath: u.path, contents: nil)
+            if let h = try? FileHandle(forWritingTo: u) { try? h.truncate(atOffset: mb * 1_048_576); try? h.close() }
+            return u
+        }
+        let trip = bigFile("Trip to Goa.mp4", mb: 148)
+        let videos = [trip] + (2...6).map { bigFile("Clip \($0).mp4", mb: UInt64(40 + $0 * 9)) }
+        let photos = (1...12).map { write(String(format: "IMG_48%02d.heic", $0), .heic) }
         let png = write("Aadhaar scan.png", .png)
         let csv = dir.appendingPathComponent("sales-2026.csv")
         try? ("id,name,amount\n" + (1...2000).map { "\($0),Customer \($0),\($0 * 7)" }.joined(separator: "\n")).write(to: csv, atomically: true, encoding: .utf8)
-        for (urls, cap) in [([heic], "HEIC → PNG (or one click from Finder)"),
-                            ([png], "Compress under a size limit (e.g. 500 KB for GST)"),
-                            ([csv], "Split a CSV by size or rows, header in every part")] {
-            let p = FileToolsPanel.testPanel(urls)
-            pump(0.4)
-            r.frame(p.windowForTesting?.contentView, 2300, cap)
-            p.windowForTesting?.close()
+
+        // 1. Finder's right-click menu → MacPanda ▸, for one video, then for a bulk selection.
+        let m = Recorder("finder-menu")
+        for (urls, label, cap) in [([trip], "Trip to Goa.mp4", "Right-click a file → MacPanda: what fits it"),
+                                   (videos, "6 items", "Several files? It offers bulk actions"),
+                                   (photos, "12 items", "12 photos: convert, compress, combine into a PDF")] {
+            for hi in [-1, 0] {
+                let v = MockFinderMenu(selection: label, items: Suggest.items(for: urls), highlight: hi)
+                let w = host(v, size: v.frame.size)
+                m.frame(v, hi < 0 ? 900 : 1700, cap, chrome: false)
+                w.orderOut(nil)
+            }
+        }
+        // …click → a small progress card, several files at once → done, Finder selects the results.
+        let hud = JobHUD.show(title: "Convert 6 videos to MP3", total: 6)
+        for step in 0...6 {
+            hud.update(done: step, fraction: Double(step) / 6)
+            m.frame(hud.viewForDemo, step == 0 ? 600 : 260, "One click: runs right away, 6 at once", chrome: false)
+        }
+        hud.finish(ok: true, message: JobHUD.summary(files: 6, seconds: 3.4, before: 640_000_000, after: 58_000_000), detail: nil, outputs: [])
+        m.frame(hud.viewForDemo, 2400, "Done: Finder selects the results", chrome: false)
+        m.finish()
+
+        // 2. "More options…": the File Tools window with quality choices.
+        let r = Recorder("file-tools")
+        for (urls, action, cap) in [(videos, "hevc", "More options…: Best · Balanced · Smallest"),
+                                    ([trip], "mp3", "Pick the quality; it's remembered"),
+                                    (photos, "png", "12 photos: one click, all at once"),
+                                    ([png], "compress", "Compress under a size limit (e.g. 500 KB for GST)"),
+                                    ([csv], "csvsplit", "Split a CSV by size or rows, header in every part")] {
+            FileToolsPanel.show(urls, action: action)
+            pump(0.5)
+            if let w = FileToolsPanel.frontForDemo { r.frame(w.contentView, 2300, cap); w.close() }
         }
         r.finish()
     }
@@ -381,5 +415,93 @@ enum Demo {
         }
         Dashboard.close()
         r.finish()
+    }
+}
+
+/// A drawing of Finder's right-click menu with the MacPanda submenu open (README animation only).
+final class MockFinderMenu: NSView {
+    private let selection: String
+    private let items: [Suggest.Item]
+    private let highlight: Int
+    private let rowH: CGFloat = 24
+    private let base = ["Open", "Open With", "Move to Trash", "-", "Get Info", "Rename", "Compress", "Duplicate", "Quick Look", "-", "Copy", "Share…", "-", "MacPanda"]
+
+    init(selection: String, items: [Suggest.Item], highlight: Int) {
+        self.selection = selection; self.items = Array(items.prefix(6)); self.highlight = highlight
+        let subRows = CGFloat(self.items.count + 2)
+        super.init(frame: NSRect(x: 0, y: 0, width: 560, height: max(CGFloat(base.count) * 24 + 24, 13 * 24 + subRows * 24 + 30)))
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override var isFlipped: Bool { true }
+
+    private func panel(_ r: NSRect) {
+        let p = NSBezierPath(roundedRect: r, xRadius: 9, yRadius: 9)
+        NSColor(white: 0.17, alpha: 0.98).setFill(); p.fill()
+        NSColor(white: 1, alpha: 0.12).setStroke(); p.lineWidth = 1; p.stroke()
+    }
+    private func text(_ s: String, _ x: CGFloat, _ y: CGFloat, color: NSColor = NSColor(white: 0.92, alpha: 1)) {
+        NSAttributedString(string: s, attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: color]).draw(at: NSPoint(x: x, y: y + 3))
+    }
+    private func symbol(_ name: String, _ x: CGFloat, _ y: CGFloat, color: NSColor) {
+        guard let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 12, weight: .regular).applying(.init(paletteColors: [color]))) else { return }
+        img.draw(in: NSRect(x: x, y: y + (rowH - img.size.height) / 2, width: img.size.width, height: img.size.height))
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let mainW: CGFloat = 230, x0: CGFloat = 10, y0: CGFloat = 10
+        let mainH = base.reduce(CGFloat(10)) { $0 + ($1 == "-" ? 9 : rowH) }
+        panel(NSRect(x: x0, y: y0, width: mainW, height: mainH))
+        var y = y0 + 5
+        var pandaY: CGFloat = 0
+        for t in base {
+            if t == "-" {
+                NSColor(white: 1, alpha: 0.12).setFill(); NSRect(x: x0 + 10, y: y + 4, width: mainW - 20, height: 1).fill(); y += 9; continue
+            }
+            if t == "MacPanda" {
+                pandaY = y
+                let hl = NSBezierPath(roundedRect: NSRect(x: x0 + 5, y: y, width: mainW - 10, height: rowH), xRadius: 5, yRadius: 5)
+                NSColor.controlAccentColor.setFill(); hl.fill()
+                AppDelegate.menuBarIcon().tinted(.white).draw(in: NSRect(x: x0 + 14, y: y + 4, width: 16, height: 16))
+                text("MacPanda", x0 + 38, y, color: .white)
+                text("›", x0 + mainW - 22, y - 1, color: .white)
+            } else {
+                text(t, x0 + 14, y)
+                if t == "Open With" || t == "Share…" { if t == "Open With" { text("›", x0 + mainW - 22, y - 1, color: NSColor(white: 0.6, alpha: 1)) } }
+            }
+            y += rowH
+        }
+        // Submenu
+        let subW: CGFloat = 300, sx = x0 + mainW - 4
+        let subH = CGFloat(items.count + 1) * rowH + 9 + 10
+        let sy = max(y0, pandaY - 5)
+        panel(NSRect(x: sx, y: sy, width: subW, height: subH))
+        var yy = sy + 5
+        for (i, it) in items.enumerated() {
+            let on = i == highlight
+            if on {
+                NSColor.controlAccentColor.setFill()
+                NSBezierPath(roundedRect: NSRect(x: sx + 5, y: yy, width: subW - 10, height: rowH), xRadius: 5, yRadius: 5).fill()
+            }
+            symbol(it.symbol, sx + 14, yy, color: on ? .white : NSColor(white: 0.75, alpha: 1))
+            text(it.title, sx + 38, yy, color: on ? .white : NSColor(white: 0.92, alpha: 1))
+            yy += rowH
+        }
+        NSColor(white: 1, alpha: 0.12).setFill(); NSRect(x: sx + 10, y: yy + 4, width: subW - 20, height: 1).fill(); yy += 9
+        symbol("slider.horizontal.3", sx + 14, yy, color: NSColor(white: 0.75, alpha: 1))
+        text("More options…", sx + 38, yy)
+        text(selection, x0 + 4, mainH + y0 + 8, color: NSColor(white: 0.55, alpha: 1))
+    }
+}
+
+private extension NSImage {
+    func tinted(_ c: NSColor) -> NSImage {
+        let img = NSImage(size: size, flipped: false) { r in
+            self.draw(in: r)
+            c.set()
+            r.fill(using: .sourceAtop)
+            return true
+        }
+        return img
     }
 }

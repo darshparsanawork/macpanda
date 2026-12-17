@@ -118,8 +118,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case "delayed": Self.perform(.delayedArea)
             case "last", "reopen": ScreenshotTool.shared.reopenLast()
             case "files":
+                // From the Finder extension: files/run?do=mp3&path=… runs now; files/choose opens the panel.
                 let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
-                FileTools.shared.open(items.filter { $0.name == "path" }.compactMap { $0.value.map { URL(fileURLWithPath: $0) } })
+                let urls = items.filter { $0.name == "path" }.compactMap { $0.value.map { URL(fileURLWithPath: $0) } }
+                let action = items.first { $0.name == "do" }?.value
+                if path == "/run", let action { FileTools.shared.quickRun(action, urls) }
+                else { FileTools.shared.open(urls, action: action) }
             case "finder": Self.perform(.fileToolsForSelection)
             case "panel", "menubar": showMenuBarPanel()
             case "clipboard": ClipboardPanel.shared.show(query: URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "q" }?.value ?? "")
@@ -334,8 +338,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 }
 
-/// Finder right-click → Services / Quick Actions → "Convert & Split with MacPanda".
-/// Declared in Info.plist (NSServices); no app extension needed.
+/// Older Services entry points (kept so existing Automator/Shortcuts setups keep working; no longer
+/// declared in Info.plist — Finder's right-click menu now comes from the MacPanda Finder extension).
 final class ServiceProvider: NSObject {
     private func files(_ pboard: NSPasteboard) -> [URL] {
         (pboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []

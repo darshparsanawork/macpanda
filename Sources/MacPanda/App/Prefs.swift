@@ -113,6 +113,15 @@ enum Prefs {
         set { d.set(newValue, forKey: "splitPages") }
     }
     /// 0 = highest (V0 ≈ 245 kbps), 1 = standard (V2 ≈ 190 kbps), 2 = small (V5 ≈ 130 kbps)
+    /// Remembered "Best / Balanced / Smallest" choice per File Tools action (default Balanced, MP3 Best).
+    static func fileQuality(_ actionID: String) -> Int {
+        (d.dictionary(forKey: "fileQuality")?[actionID] as? Int) ?? (actionID == "mp3" ? mp3Quality : 1)
+    }
+    static func setFileQuality(_ actionID: String, _ q: Int) {
+        var all = d.dictionary(forKey: "fileQuality") ?? [:]
+        all[actionID] = q
+        d.set(all, forKey: "fileQuality")
+    }
     static var mp3Quality: Int {
         get { d.object(forKey: "mp3Quality") as? Int ?? 1 }
         set { d.set(newValue, forKey: "mp3Quality") }
