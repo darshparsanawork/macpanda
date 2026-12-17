@@ -62,6 +62,16 @@ This downloads the latest release into `/Applications`, adds it to Spotlight and
   </tr>
   <tr>
     <td width="50%" valign="top">
+      <h3>⬇️ Video Downloader</h3>
+      Copy a <b>YouTube, Instagram, TikTok, X, Facebook, Reddit or Vimeo</b> link and a small popup offers to download it: thumbnail, title, every quality with its size, or just the MP3. Clean file names from the title and channel, a few downloads at once, and 4K that plays in QuickTime.
+    </td>
+    <td width="50%" valign="top">
+      <h3>🧹 Menu Bar Icons</h3>
+      Hide icons you rarely use behind a small <b>‹</b> next to 🐼, like Bartender. Click ‹ to show them, find any icon by name in the <b>Panda Bar</b>, and arrange everything from the Dashboard. Works on <b>macOS 27</b>, where most menu bar managers broke.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
       <h3>🔗 Link Cleaner</h3>
       Copy a link, paste it clean. Strips <code>utm_*</code>, <code>gclid</code>, <code>fbclid</code>, YouTube's <code>si</code>, Amazon's <code>ref</code>… while keeping timestamps, search terms and login/verification links intact.
     </td>
@@ -197,6 +207,36 @@ One click in Finder (MacPanda → **Remove background**), or Image tools in the 
 
 Measured on an M2 Pro MacBook Pro: HEIC → PNG in **0.3 s**, an 11 MB PNG photo → **490 KB** in **0.4 s**. Multi-GB CSVs stream in 4 MB chunks. Media uses Apple's encoders; MP3/GIF/WAV use [ffmpeg](https://ffmpeg.org) (one-click install from the Dashboard).
 
+## ⬇️ Video Downloader
+
+<p align="center"><img src="docs/images/video-popup.png" alt="The download popup: thumbnail, title, quality with size, MP3, Download" width="46%"></p>
+
+Copy a video link anywhere (browser, WhatsApp, Slack…). A popup appears top-right without taking focus from what you're doing:
+
+- **Picks for you, lets you choose:** every quality the video has (4K, 1440p, 1080p, 720p…) with its estimated size, or **MP3 / M4A** audio. It remembers your last choice.
+- **Plays everywhere:** MP4 with H.264 + AAC whenever the site offers it. YouTube's 4K and 1440p only come as VP9/AV1, so MacPanda converts them to **HEVC** with the Mac's media engine, so they play in QuickTime, Photos and on iPhone.
+- **Smart names:** `How Rockets Work — Veritasium (1080p).mp4`. For reels and posts, whose titles are often just "Video by …", the name comes from the first line of the caption: `Sunrise over the Himalayas — @natgeo.mp4`. It never overwrites a file.
+- **Several at once:** copy text with several links and download them all in one click. A YouTube link that's part of a playlist offers the whole playlist. A few downloads run side by side (you choose how many). Cancelling removes the partial files.
+- **Live progress** in the popup (speed, time left), then **Show in Finder · Open · Copy** (copy the file to paste into WhatsApp or Mail). The **Downloads** window lists everything and takes any link from any site yt-dlp supports.
+- **Sign-in only when needed:** many Instagram reels and some X, Facebook and age-restricted YouTube videos need you signed in. The popup then offers to use the sign-in from a browser you're logged in to (Chrome, Safari, Firefox, Brave, Edge…). yt-dlp reads it on your Mac; MacPanda never sees or stores it. Set it to ask each time (default), always use one browser, or never.
+- **Per site:** switch the popup off for any site in Dashboard → Video Downloader. Quality, folder, parallel downloads and how long the popup stays are there too.
+
+It runs [yt-dlp](https://github.com/yt-dlp/yt-dlp) with ffmpeg. MacPanda uses your Homebrew copy if you have one, or installs its own (checked against its published SHA-256) that updates itself daily, since sites change often. YouTube also needs a JavaScript runtime: `brew install deno`.
+
+Download only videos you have the right to keep, such as your own uploads or videos whose creators allow it. Some sites' terms forbid downloading.
+
+## 🧹 Menu Bar Icons
+
+A small **‹** sits next to 🐼. Icons left of it are hidden until you click ‹. Right-click it for options; ⌥-click it for the Panda Bar.
+
+- **Arrange from the Dashboard:** every icon is listed with **Hide / Show / Always Hide** buttons, and MacPanda moves it for you with a ⌘-drag, as you would. Or ⌘-drag icons yourself. **Tidy Up** hides every third-party icon in one click; **Show All** brings everything back.
+- **Three sections:** shown, hidden behind ‹, and optionally **always hidden** (never in the menu bar; open them from the Panda Bar).
+- **Panda Bar and Search:** a bar under the menu bar lists hidden icons by name (Wi‑Fi, Battery and other macOS icons get their own symbols). Search by name and press ⏎ to open an icon's menu. MacPanda shows it just long enough to open, then hides it again.
+- **You decide when they hide:** they stay shown until you click ‹ again (default), or hide automatically after 5–30 seconds. Optionally show them when you hover over the right side of the menu bar. Shortcuts for both are in the Dashboard.
+- **macOS 27:** macOS 27 throws out status items that get too wide, which broke the trick every menu bar manager used. MacPanda instead uses macOS 27's own menu bar allow-list (the mechanism behind exam mode, first found by [Hidden Bar](https://github.com/consolelabs/hidden)): macOS hides the icons and reflows the bar itself, so nothing ends up behind the notch. On macOS 27, hiding is per app, and macOS keeps its own icons (Wi‑Fi, battery, clock) visible; remove those in System Settings › Menu Bar. While icons are hidden, a click on the clock still opens Notification Center: MacPanda lifts the restriction for it.
+- **macOS 14–26:** the classic way: the ‹ divider widens to push hidden icons out of the menu bar.
+- Needs Accessibility to find, open and move icons. MacPanda must run from /Applications.
+
 ## 🔗 Link Cleaner
 
 Off by default; switch it on in the setup assistant, the Dashboard or the menu-bar panel. Then just copy links as usual.
@@ -269,6 +309,9 @@ open "macpanda://files?path=/Users/me/Downloads/big.csv"
 open "macpanda://clipboard?q=python%20yesterday"   # clipboard, pre-searched
 open "macpanda://ai"            # AI Usage (macpanda://ai/live turns on live limits)
 open "macpanda://panel"         # the menu-bar panel
+open "macpanda://download?url=https://youtu.be/…"   # download popup for any link
+open "macpanda://videos"        # the Downloads window
+open "macpanda://bar/toggle"    # show/hide hidden menu bar icons (also bar/bar, bar/search)
 open "macpanda://dashboard/battery"
 open "macpanda://setup"
 ```

@@ -15,7 +15,7 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "MacPanda",
-            dependencies: ["PandaSuggest"],
+            dependencies: ["PandaSuggest", "CMenuBar"],
             path: "Sources/MacPanda",
             linkerSettings: [
                 .linkedFramework("AppKit"),
@@ -35,6 +35,8 @@ let package = Package(
             ]
         ),
         .target(name: "PandaSuggest", path: "Sources/PandaSuggest"),
+        // macOS 27 menu bar visibility (Objective-C so a changed private API can't crash the app).
+        .target(name: "CMenuBar", path: "Sources/CMenuBar", linkerSettings: [.linkedFramework("Foundation")]),
         .executableTarget(
             name: "macpanda-finder",
             dependencies: ["PandaSuggest"],

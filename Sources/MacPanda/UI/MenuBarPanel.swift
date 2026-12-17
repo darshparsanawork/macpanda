@@ -197,6 +197,23 @@ final class MenuBarPanel: NSObject, NSPopoverDelegate {
             }
             return out
 
+        case .videos:
+            let jobs = VideoDownloads.shared.jobs
+            var out: [NSView] = []
+            for j in jobs.filter({ $0.state.isActive }).prefix(3) {
+                let t = Kit.label(j.title, size: 12, weight: .medium)
+                t.lineBreakMode = .byTruncatingTail
+                t.widthAnchor.constraint(lessThanOrEqualToConstant: inner - 60).isActive = true
+                out.append(Kit.hstack([Kit.symbol("arrow.down.circle", size: 13, color: ModuleID.videos.tint), t, Kit.spacer(),
+                                       Kit.label(j.progress.map { "\(Int($0 * 100))%" } ?? "…", size: 11.5, color: .secondaryLabelColor)], spacing: 8))
+            }
+            let done = jobs.filter { $0.fileURL != nil }.count
+            let text = out.isEmpty ? (done > 0 ? "\(done) downloaded recently" : "Copy a video link to download it") : ""
+            let open = Kit.button("Downloads", symbol: "arrow.down.circle") { [weak self] in self?.close(); DownloadsWindow.shared.show() }
+            open.controlSize = .small
+            out.append(Kit.hstack([Kit.label(text, size: 12, color: .secondaryLabelColor), Kit.spacer(), open], spacing: 8))
+            return out
+
         case .battery:
             guard let b = Battery.read() else { return [] }
             return [BatteryStrip(status: b) { [weak self] in self?.close(); Dashboard.show(.battery) }]

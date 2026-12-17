@@ -197,6 +197,94 @@ enum Prefs {
         get { d.object(forKey: "linkCleanerToast") as? Bool ?? true }
         set { d.set(newValue, forKey: "linkCleanerToast") }
     }
+    // MARK: Menu Bar Icons
+
+    static var menuBarHideOnStart: Bool {
+        get { d.object(forKey: "menuBarHideOnStart") as? Bool ?? true }
+        set { d.set(newValue, forKey: "menuBarHideOnStart") }
+    }
+    static var menuBarAlwaysHiddenSection: Bool {
+        get { d.bool(forKey: "menuBarAlwaysHidden") }
+        set { d.set(newValue, forKey: "menuBarAlwaysHidden") }
+    }
+    /// 0 automatic, 1 in the menu bar, 2 in the Panda Bar.
+    static var menuBarRevealStyle: Int {
+        get { d.integer(forKey: "menuBarRevealStyle") }
+        set { d.set(newValue, forKey: "menuBarRevealStyle") }
+    }
+    static var menuBarRehideSeconds: Int {
+        get { d.object(forKey: "menuBarRehide") as? Int ?? 0 }   // 0 = stay until you click ‹ again
+        set { d.set(newValue, forKey: "menuBarRehide") }
+    }
+    static var menuBarShowOnHover: Bool {
+        get { d.bool(forKey: "menuBarShowOnHover") }
+        set { d.set(newValue, forKey: "menuBarShowOnHover") }
+    }
+    /// macOS 27: apps (bundle ids) in the hidden / always-hidden sections, read before hiding.
+    static var menuBarHiddenApps: Set<String> {
+        get { Set(d.stringArray(forKey: "menuBarHiddenApps") ?? []) }
+        set { d.set(Array(newValue).sorted(), forKey: "menuBarHiddenApps") }
+    }
+    static var menuBarAlwaysApps: Set<String> {
+        get { Set(d.stringArray(forKey: "menuBarAlwaysApps") ?? []) }
+        set { d.set(Array(newValue).sorted(), forKey: "menuBarAlwaysApps") }
+    }
+    static var menuBarDividerVisible: Bool {
+        get { d.object(forKey: "menuBarDividerVisible") as? Bool ?? true }
+        set { d.set(newValue, forKey: "menuBarDividerVisible") }
+    }
+
+    // MARK: Video Downloader
+
+    /// Platforms whose copied links do NOT bring up the download popup.
+    static var videoQuietPlatforms: Set<String> {
+        get { Set(d.stringArray(forKey: "videoQuietPlatforms") ?? []) }
+        set { d.set(Array(newValue).sorted(), forKey: "videoQuietPlatforms") }
+    }
+    /// "best", "2160", "1080", "720", "480", "mp3", "m4a".
+    static var videoQuality: String {
+        get { d.string(forKey: "videoQuality") ?? "1080" }
+        set { d.set(newValue, forKey: "videoQuality") }
+    }
+    /// Empty = the Downloads folder.
+    static var videoFolder: String {
+        get { d.string(forKey: "videoFolder") ?? "" }
+        set { d.set(newValue, forKey: "videoFolder") }
+    }
+    static var videoConvertHEVC: Bool {
+        get { d.object(forKey: "videoConvertHEVC") as? Bool ?? true }
+        set { d.set(newValue, forKey: "videoConvertHEVC") }
+    }
+    /// "ask", "never", or a browser id ("chrome", "safari"…) to use without asking.
+    static var videoSignIn: String {
+        get { d.string(forKey: "videoSignIn") ?? "ask" }
+        set { d.set(newValue, forKey: "videoSignIn") }
+    }
+    static var videoParallel: Int {
+        get { d.object(forKey: "videoParallel") as? Int ?? 2 }
+        set { d.set(newValue, forKey: "videoParallel") }
+    }
+    static var videoPopupSeconds: Int {
+        get { d.object(forKey: "videoPopupSeconds") as? Int ?? 12 }
+        set { d.set(newValue, forKey: "videoPopupSeconds") }
+    }
+    static var videoNotify: Bool {
+        get { d.object(forKey: "videoNotify") as? Bool ?? true }
+        set { d.set(newValue, forKey: "videoNotify") }
+    }
+    static var videoShowHint: Bool {
+        get { d.object(forKey: "videoShowHint") as? Bool ?? true }
+        set { d.set(newValue, forKey: "videoShowHint") }
+    }
+    static var videoCount: Int {
+        get { d.integer(forKey: "videoCount") }
+        set { d.set(newValue, forKey: "videoCount") }
+    }
+    static var videoEngineChecked: Date? {
+        get { d.object(forKey: "videoEngineChecked") as? Date }
+        set { d.set(newValue, forKey: "videoEngineChecked") }
+    }
+
     /// Domains (and their subdomains) whose links are never changed.
     static var linkCleanerSkipDomains: [String] {
         get { d.stringArray(forKey: "linkCleanerSkip") ?? [] }

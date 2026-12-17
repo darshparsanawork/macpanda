@@ -20,6 +20,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .fileTools: FileTools.shared.run(action)
         case .battery: Dashboard.show(.battery)
         case .linkCleaner: Dashboard.show(.linkCleaner)
+        case .videos: DownloadsWindow.shared.show()
+        case .menuBarIcons: action == .searchMenuBar ? PandaBar.show(search: true) : MenuBarManager.shared.toggle()
         case .clipboard: action == .typeClipboard ? ClipHistory.shared.typeClipboard() : ClipboardPanel.shared.toggle()
         case .aiUsage: Dashboard.show(.aiUsage)
         }
@@ -64,6 +66,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if Modules.isEnabled(.aiUsage) {
             DispatchQueue.main.asyncAfter(deadline: .now() + 30) { AIUsage.shared.refreshHistory() }
+        }
+
+        // Menu Bar Icons: the ‹ divider sits left of 🐼 (created after it).
+        MenuBarManager.shared.sync()
+        NotificationCenter.default.addObserver(forName: Modules.didChange, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { MenuBarManager.shared.sync() }
         }
 
         // Clipboard history + Link Cleaner share one clipboard watcher that follows their switches.
@@ -142,9 +150,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             case "dashboard", "settings":
                 let page = Dashboard.Page(rawValue: String(path.dropFirst())) ?? .home
                 Dashboard.show(page)
+            case "videos", "download":
+                // macpanda://videos (Downloads window) · macpanda://download?url=https://…
+                if let u = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "url" })?.value {
+                    _ = VideoDownloader.shared.offer(u)
+                } else { DownloadsWindow.shared.show() }
+            case "debug":
+                if path == "/menubar" { MenuBarProbe.write() }
+                if path == "/snap" {
+                    // macpanda://debug/snap?page=icons → /tmp/macpanda-snap.png (MacPanda's own Dashboard window)
+                    let page = Dashboard.Page(rawValue: URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "page" }?.value ?? "") ?? .home
+                    Dashboard.show(page)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                        guard let v = Dashboard.windowForTesting?.contentView?.superview ?? Dashboard.windowForTesting?.contentView,
+                              let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
+                        v.cacheDisplay(in: v.bounds, to: rep)
+                        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: "/tmp/macpanda-snap.png"))
+                    }
+                }
+            case "bar":
+                // macpanda://bar/start|stop|hide|show|toggle (menu bar manager)
+                let m = MenuBarManager.shared
+                switch path {
+                case "/on": Modules.setEnabled(.menuBarIcons, true); m.sync()
+                case "/off": Modules.setEnabled(.menuBarIcons, false); m.sync()
+                case "/bar": PandaBar.toggle()
+                case "/search": PandaBar.show(search: true)
+                case "/open":
+                    let key = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "key" }?.value ?? ""
+                    if let item = MenuBarItems.all().first(where: { $0.key == key }) {
+                        m.open(item)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                            try? "open \(key): menuOpen=\(MenuBarManager.someMenuIsOpen()) restricted=\(m.isRestricted) collapsed=\(m.collapsed)".write(toFile: "/tmp/macpanda-click.txt", atomically: true, encoding: .utf8)
+                        }
+                    }
+                case "/showall":
+                    Task { @MainActor in
+                        let r = await MenuBarMover.showAll()
+                        try? "\(r)".write(toFile: "/tmp/macpanda-move.txt", atomically: true, encoding: .utf8)
+                        MenuBarProbe.write()
+                    }
+                case "/move":
+                    // macpanda://bar/move?key=…&to=hidden|shown|always (testing and scripts)
+                    let q = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                    let key = q.first { $0.name == "key" }?.value ?? ""
+                    let to: MenuBarManager.Section = ["shown": .shown, "always": .alwaysHidden][q.first { $0.name == "to" }?.value ?? ""] ?? .hidden
+                    if let item = MenuBarItems.all().first(where: { $0.key == key }) {
+                        Task { @MainActor in
+                            let r = await MenuBarMover.move(item, to: to)
+                            Log.event("menu bar move \(key) → \(to): \(r)")
+                            try? "\(r)".write(toFile: "/tmp/macpanda-move.txt", atomically: true, encoding: .utf8)
+                            MenuBarProbe.write()
+                        }
+                    }
+                case "/hide": m.setCollapsed(true)
+                case "/show": m.setCollapsed(false)
+                default: m.toggle()
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { MenuBarProbe.write() }
             case "close", "cancel":
                 SelectionOverlay.cancelActive(); EditorController.closeAll(); Dashboard.close(); FileToolsPanel.closeAll()
-                MenuBarPanel.shared.close(); Setup.windowForTesting?.close()
+                MenuBarPanel.shared.close(); Setup.windowForTesting?.close(); LinkPopup.closeAll()
             default: NSSound.beep()
             }
         }
@@ -180,6 +246,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     // MARK: Status bar
+
+    var statusItemWindowFrame: CGRect? { statusItem?.button?.window?.frame }
 
     private func buildStatusItem() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)

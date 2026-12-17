@@ -9,6 +9,8 @@ enum Action: String, CaseIterable, Identifiable {
     case fileToolsForSelection, fileToolsWindow
     // Clipboard
     case clipboardHistory, typeClipboard
+    // Menu Bar Icons
+    case toggleHiddenIcons, searchMenuBar
 
     var id: String { rawValue }
 
@@ -16,6 +18,7 @@ enum Action: String, CaseIterable, Identifiable {
         switch self {
         case .fileToolsForSelection, .fileToolsWindow: .fileTools
         case .clipboardHistory, .typeClipboard: .clipboard
+        case .toggleHiddenIcons, .searchMenuBar: .menuBarIcons
         default: .screenshot
         }
     }
@@ -32,6 +35,8 @@ enum Action: String, CaseIterable, Identifiable {
         case .fileToolsWindow: "Open File Tools"
         case .clipboardHistory: "Clipboard History"
         case .typeClipboard: "Type Clipboard"
+        case .toggleHiddenIcons: "Show / Hide Hidden Icons"
+        case .searchMenuBar: "Search Menu Bar Icons"
         }
     }
 
@@ -48,6 +53,8 @@ enum Action: String, CaseIterable, Identifiable {
         case .fileToolsWindow: "File Tools"
         case .clipboardHistory: "Clipboard"
         case .typeClipboard: "Type It"
+        case .toggleHiddenIcons: "Hidden Icons"
+        case .searchMenuBar: "Find Icon"
         }
     }
 
@@ -63,6 +70,8 @@ enum Action: String, CaseIterable, Identifiable {
         case .fileToolsWindow: "Drop files to convert, split or zip"
         case .clipboardHistory: "Search everything you copied, pick, paste"
         case .typeClipboard: "Types the clipboard as key presses, for fields that block pasting"
+        case .toggleHiddenIcons: "Same as clicking ‹ in the menu bar"
+        case .searchMenuBar: "Type an icon's name, press ⏎ to open its menu"
         }
     }
 
@@ -78,6 +87,8 @@ enum Action: String, CaseIterable, Identifiable {
         case .fileToolsWindow: "arrow.triangle.2.circlepath.doc.on.clipboard"
         case .clipboardHistory: "doc.on.clipboard"
         case .typeClipboard: "keyboard"
+        case .toggleHiddenIcons: "chevron.left.2"
+        case .searchMenuBar: "magnifyingglass"
         }
     }
 
@@ -91,7 +102,7 @@ enum Action: String, CaseIterable, Identifiable {
         case .repeatArea: return Shortcut(keyCode: UInt32(kVK_ANSI_5), modifiers: cmdShift, key: "5")
         case .clipboardHistory: return Shortcut(keyCode: UInt32(kVK_ANSI_V), modifiers: UInt32(cmdKey | optionKey), key: "V")
         case .typeClipboard: return Shortcut(keyCode: UInt32(kVK_ANSI_V), modifiers: UInt32(cmdKey | optionKey | controlKey), key: "V")
-        case .delayedArea, .fileToolsForSelection, .fileToolsWindow: return nil
+        case .delayedArea, .fileToolsForSelection, .fileToolsWindow, .toggleHiddenIcons, .searchMenuBar: return nil
         }
     }
 

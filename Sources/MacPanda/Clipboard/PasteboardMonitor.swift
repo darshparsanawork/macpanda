@@ -40,7 +40,7 @@ final class PasteboardMonitor {
 
     /// Starts or stops to match the tools that need it (Link Cleaner, Clipboard).
     func sync() {
-        let needed = Modules.isEnabled(.linkCleaner) || Modules.isEnabled(.clipboard)
+        let needed = Modules.isEnabled(.linkCleaner) || Modules.isEnabled(.clipboard) || Modules.isEnabled(.videos)
         if needed { start() } else { stop() }
     }
 
@@ -72,6 +72,7 @@ final class PasteboardMonitor {
         let app = NSWorkspace.shared.frontmostApplication
         _ = LinkCleaner.shared.process(pb)
         ClipHistory.shared.capture(pb, app: app)
+        VideoDownloader.shared.clipboardChanged(pb)
     }
 
     // MARK: Writing (never re-processed)

@@ -129,6 +129,8 @@ enum SelfTest {
         linkCleanerTests()
         helperTests()
         clipboardTests()
+        videoTests()
+        menuBarIconTests()
         aiUsageTests()
         let lcWasOn = Modules.isEnabled(.linkCleaner)
         Modules.setEnabled(.linkCleaner, true)
@@ -717,6 +719,157 @@ enum SelfTest {
     // MARK: AI Usage
 
     /// Status-line bridge end to end (temp config folder) and transcript parsing.
+    /// Video Downloader, offline: link detection, yt-dlp output parsing, qualities, file names, progress, errors, popup.
+    private static func videoTests() {
+        // Links
+        let cases: [(String, VideoPlatform?, String?)] = [
+            ("https://youtu.be/dQw4w9WgXcQ?si=abc", .youtube, "https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+            ("https://www.youtube.com/shorts/aBcDeFgHiJk?feature=share", .youtube, "https://www.youtube.com/shorts/aBcDeFgHiJk"),
+            ("https://m.youtube.com/watch?v=dQw4w9WgXcQ&t=42s", .youtube, "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s"),
+            ("https://music.youtube.com/watch?v=dQw4w9WgXcQ&list=PL123", .youtube, "https://www.youtube.com/watch?v=dQw4w9WgXcQ"),
+            ("https://www.youtube.com/@veritasium", nil, nil),
+            ("https://www.youtube.com/results?search_query=cats", nil, nil),
+            ("https://www.instagram.com/reel/C9xYz123AbC/?igsh=MWQ1ZGUxMzBkMA==", .instagram, "https://www.instagram.com/reel/C9xYz123AbC/"),
+            ("https://www.instagram.com/natgeo/reel/C9xYz123AbC/", .instagram, "https://www.instagram.com/reel/C9xYz123AbC/"),
+            ("https://www.instagram.com/p/C9xYz123AbC/", .instagram, "https://www.instagram.com/p/C9xYz123AbC/"),
+            ("https://www.instagram.com/natgeo/", nil, nil),
+            ("https://www.tiktok.com/@nasa/video/7301234567890123456?is_from_webapp=1&sender_device=pc", .tiktok, "https://www.tiktok.com/@nasa/video/7301234567890123456"),
+            ("https://vm.tiktok.com/ZMabc123/", .tiktok, "https://vm.tiktok.com/ZMabc123/"),
+            ("https://x.com/NASA/status/1801234567890123456?s=20", .x, "https://x.com/NASA/status/1801234567890123456"),
+            ("https://twitter.com/NASA/status/1801234567890123456", .x, "https://x.com/NASA/status/1801234567890123456"),
+            ("https://x.com/NASA", nil, nil),
+            ("https://www.reddit.com/r/space/comments/1abcde/launch_video/", .reddit, "https://www.reddit.com/r/space/comments/1abcde/launch_video/"),
+            ("https://vimeo.com/76979871", .vimeo, "https://vimeo.com/76979871"),
+            ("https://fb.watch/abcDEF123/", .facebook, "https://fb.watch/abcDEF123/"),
+            ("https://example.com/video.mp4", nil, nil),
+        ]
+        var bad: [String] = []
+        for (s, plat, canon) in cases {
+            let l = VideoLinks.parse(URL(string: s)!)
+            if l?.platform != plat || (canon != nil && l?.url.absoluteString != canon) { bad.append("\(s) → \(l.map { "\($0.platform) \($0.url)" } ?? "nil")") }
+        }
+        check(bad.isEmpty, "video links: \(cases.count) YouTube/Instagram/TikTok/X/Reddit… cases", bad.joined(separator: " ; "))
+        let many = VideoLinks.find(in: "watch these: https://youtu.be/dQw4w9WgXcQ and (https://www.instagram.com/reel/C9xYz123AbC/) plus youtu.be/dQw4w9WgXcQ again, and www.tiktok.com/@a/video/123")
+        check(many.map(\.platform) == [.youtube, .instagram, .tiktok], "several links in copied text, duplicates once", many.map(\.url.absoluteString).joined(separator: " "))
+        check(VideoLinks.parse(URL(string: "https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PLxyz")!)?.playlistURL?.absoluteString == "https://www.youtube.com/playlist?list=PLxyz",
+              "watch link in a playlist offers the whole playlist", "")
+
+        // yt-dlp JSON → info → quality options
+        let json = """
+        {"id":"abc123def45","title":"How Rockets Work","uploader":"Veritasium","duration":754,"extractor_key":"Youtube",
+         "thumbnail":"https://i.ytimg.com/vi/abc/maxresdefault.jpg","webpage_url":"https://www.youtube.com/watch?v=abc123def45",
+         "formats":[
+          {"format_id":"sb0","ext":"mhtml","protocol":"mhtml","vcodec":"none","acodec":"none"},
+          {"format_id":"140","ext":"m4a","vcodec":"none","acodec":"mp4a.40.2","tbr":129.5,"filesize":12200000},
+          {"format_id":"251","ext":"webm","vcodec":"none","acodec":"opus","tbr":135,"filesize":12800000},
+          {"format_id":"18","ext":"mp4","height":360,"vcodec":"avc1.42001E","acodec":"mp4a.40.2","tbr":500},
+          {"format_id":"136","ext":"mp4","height":720,"fps":30,"vcodec":"avc1.4d401f","acodec":"none","tbr":1500,"filesize":141000000},
+          {"format_id":"137","ext":"mp4","height":1080,"fps":30,"vcodec":"avc1.640028","acodec":"none","tbr":4300,"filesize":405000000},
+          {"format_id":"248","ext":"webm","height":1080,"fps":30,"vcodec":"vp9","acodec":"none","tbr":2600},
+          {"format_id":"271","ext":"webm","height":1440,"fps":30,"vcodec":"vp9","acodec":"none","tbr":9000},
+          {"format_id":"313","ext":"webm","height":2160,"fps":60,"vcodec":"vp09.00.51.08","acodec":"none","tbr":18000,"filesize":1700000000}
+         ]}
+        """
+        let info = VideoInfo.parse(Data(json.utf8))
+        check(info?.title == "How Rockets Work" && info?.formats.count == 8 && info?.hasVideo == true, "yt-dlp JSON parsed (storyboards skipped)", "\(info?.formats.count ?? -1)")
+        if let info {
+            let opts = VideoQuality.options(for: info)
+            check(opts.map(\.key) == ["2160", "1440", "1080", "720", "360", "mp3", "m4a"], "quality list: 4K…360p + audio", opts.map(\.key).joined(separator: ","))
+            check(opts[0].label == "4K 60fps" && opts[0].needsConversion && !opts[2].needsConversion, "4K is VP9 → converted to HEVC; 1080p is H.264", "\(opts[0].label)")
+            check(opts[2].detail.contains("MB"), "sizes estimated (1080p video + audio)", opts[2].detail)
+            check(VideoQuality.preferred(opts, key: "1080")?.key == "1080" && VideoQuality.preferred(opts, key: "480")?.key == "360"
+                  && VideoQuality.preferred(opts, key: "best")?.key == "2160", "preselects your quality or the next lower one", "")
+            let args = VideoQuality.arguments(for: opts[2])
+            check(args.contains("--merge-output-format") && args.joined(separator: " ").contains("[height<=1080][vcodec^=avc1]"), "1080p asks for H.264+AAC in MP4", "")
+            check(VideoQuality.arguments(for: .audioMP3).contains("mp3"), "MP3 arguments", "")
+            let name = VideoNames.base(for: info, platform: .youtube, quality: opts[2])
+            check(name == "How Rockets Work — Veritasium (1080p)", "smart file name from title + channel + quality", name)
+        }
+        var reel = VideoInfo(id: "C9xYz", title: "Video by natgeo", uploader: "natgeo", duration: 31, thumbnail: nil, webpageURL: nil, extractor: "Instagram",
+                             description: "#travel\nSunrise over the Himalayas 🏔️ filmed by @someone #nature https://t.co/x\nmore text", formats: [], isLive: false)
+        let rn = VideoNames.base(for: reel, platform: .instagram, quality: .audioMP3)
+        check(rn == "Sunrise over the Himalayas 🏔️ filmed by @someone — @natgeo", "reel name from caption, not 'Video by…'", rn)
+        reel.description = nil
+        check(VideoNames.base(for: reel, platform: .instagram, quality: .audioMP3) == "Instagram C9xYz — @natgeo", "no caption: platform + id", VideoNames.base(for: reel, platform: .instagram, quality: .audioMP3))
+        check(VideoNames.sanitize("a/b: c?*<d>|\"e\"") == "a∕b - cde", "unsafe characters removed", VideoNames.sanitize("a/b: c?*<d>|\"e\""))
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("mp-vtest-\(UUID().uuidString.prefix(6))")
+        try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: tmp.appendingPathComponent("Clip.mp4").path, contents: Data())
+        check(VideoNames.unique("Clip", ext: "mp4", in: tmp) == "Clip 2" && VideoNames.unique("Other", ext: "mp4", in: tmp) == "Other", "never overwrites: 'Clip 2'", "")
+        for n in ["Clip 2.f137.mp4.part", "Clip 2.f140.m4a", "Clip 2.temp.mp4", "Clip 2.mp4.ytdl"] { FileManager.default.createFile(atPath: tmp.appendingPathComponent(n).path, contents: Data()) }
+        VideoDownloader.cleanPartials(template: tmp.appendingPathComponent("Clip 2").path + ".%(ext)s")
+        let left = (try? FileManager.default.contentsOfDirectory(atPath: tmp.path))?.sorted() ?? []
+        check(left == ["Clip.mp4"], "cancelled download leaves no pieces behind", left.joined(separator: ","))
+        try? FileManager.default.removeItem(at: tmp)
+
+        // Progress: video then audio stream → one bar
+        let pt = VideoProgress(parts: 2)
+        let a = pt.feed("MPDL 50 100 NA 1048576 12 NA")
+        _ = pt.feed("MPDL 100 100 NA 1048576 0 NA")
+        let b = pt.feed("MPDL 5 10 NA 2048 1 NA")
+        check(abs((a?.progress ?? 0) - 0.44) < 0.01 && abs((b?.progress ?? 0) - 0.94) < 0.01 && a?.speed == "1 MB/s" && a?.eta == "0:12",
+              "progress across video + audio streams", "\(a?.progress ?? -1) \(b?.progress ?? -1) \(a?.speed ?? "") \(a?.eta ?? "")")
+        check(pt.feed("MPPP Merger")?.phase == "Merging", "merging phase shown", "")
+
+        // Errors in plain words
+        let errs: [(String, String)] = [
+            ("ERROR: [youtube] abc: Sign in to confirm you're not a bot. Use --cookies-from-browser", "needsSignIn"),
+            ("ERROR: [Instagram] C9x: Requested content is not available, rate-limit reached or login required. Use --cookies", "needsSignIn"),
+            ("ERROR: [youtube] abc: Private video. Sign in if you've been granted access", "unavailable"),
+            ("ERROR: [twitter] 180: No video could be found in this tweet", "noVideo"),
+            ("ERROR: Unable to download webpage: <urlopen error [Errno 8] nodename nor servname provided>", "failed"),
+        ]
+        let kinds = errs.map { e -> String in
+            switch VideoEngine.problem(from: e.0) { case .needsSignIn: "needsSignIn"; case .unavailable: "unavailable"; case .noVideo: "noVideo"; case .failed: "failed"; case .notInstalled: "notInstalled" }
+        }
+        check(kinds == errs.map(\.1), "yt-dlp errors → plain messages (sign-in, private, no video, offline)", kinds.joined(separator: ","))
+
+        // Popup renders (off screen) with title, qualities and the preselected one
+        if let info {
+            Prefs.videoQuality = "1080"
+            LinkPopup.showForTesting(VideoLinks.parse(URL(string: "https://youtu.be/abc123def45")!)!, info: info)
+            pump(0.3)
+            check(LinkPopup.summaryForTesting.contains("ready How Rockets Work") && LinkPopup.summaryForTesting.contains("chosen=1080"),
+                  "popup shows title and preselects 1080p", LinkPopup.summaryForTesting)
+            if let v = LinkPopup.firstForDemo?.viewForDemo, let img = snapshot(v) { write(img, "60-video-popup.png") }
+            LinkPopup.closeAll()
+        }
+        // Engine found (Homebrew yt-dlp / deno / ffmpeg on this Mac, if installed)
+        let t = VideoEngine.tools()
+        let ba = VideoEngine.baseArguments(t, cookiesFrom: nil)
+        check(ba.contains("--ignore-config") && (t.ffmpeg == nil || ba.contains("--ffmpeg-location")) && (t.jsRuntime == nil || ba.contains("--js-runtimes")),
+              "downloader arguments locate ffmpeg and the JS runtime explicitly", "yt-dlp=\(t.ytdlp ?? "none") js=\(t.jsRuntime?.name ?? "none") ffmpeg=\(t.ffmpeg != nil)")
+    }
+
+    /// Menu Bar Icons: names for macOS's own icons, sections from divider positions, the macOS 27 bridge.
+    private static func menuBarIconTests() {
+        let el = AXUIElementCreateSystemWide()
+        func item(_ bundle: String, _ app: String, title: String? = nil, detail: String? = nil, id: String? = nil, help: String? = nil, x: CGFloat) -> MenuBarItem {
+            MenuBarItem(pid: 1, bundleID: bundle, appName: app, title: title, detail: detail, identifier: id, help: help,
+                        frame: CGRect(x: x, y: 0, width: 22, height: 24), actions: ["AXPress"], element: el)
+        }
+        let wifi = item("com.apple.MenuBarAgent", "MenuBarAgent", detail: "Wi‑Fi, connected, 3 bars", id: "com.apple.menuextra.wifi", x: 300)
+        let chrome = item("com.google.Chrome", "Google Chrome", help: "Open Gemini in Chrome", x: 120)
+        let claude = item("com.anthropic.claudefordesktop", "Claude", x: 70)
+        let old = item("com.example.old", "Old App", x: 10)
+        check(wifi.isSystem && wifi.displayName == "Wi‑Fi" && wifi.key == "com.apple.MenuBarAgent|com.apple.menuextra.wifi", "macOS icons named by what they are (Wi‑Fi), not 'MenuBarAgent'", wifi.displayName)
+        check(chrome.displayName == "Google Chrome · Open Gemini in Chrome" && !chrome.isSystem, "app icons named by app + tooltip", chrome.displayName)
+        let dividers = (main: Optional(CGRect(x: 100, y: 0, width: 16, height: 24)), always: Optional(CGRect(x: 40, y: 0, width: 16, height: 24)))
+        let m = MenuBarManager.shared
+        let secs = [chrome, claude, old, wifi].map { m.section(of: $0, dividers: dividers) }
+        check(secs == [.shown, .hidden, .alwaysHidden, .shown], "sections: right of ‹ shown, between ◌ and ‹ hidden, left of ◌ always hidden", "\(secs)")
+        // The divider grows to the right when hiding (macOS 14–26): its left edge still separates correctly.
+        let wide = (main: Optional(CGRect(x: 100, y: 0, width: 5000, height: 24)), always: Optional<CGRect>.none)
+        check(m.section(of: chrome, dividers: wide) == .shown && m.section(of: claude, dividers: wide) == .hidden, "sections stay right while the divider is wide", "")
+        check(MenuBarSymbols.image(wifi) != nil && MenuBarSymbols.shortName(chrome).count <= 18, "Panda Bar: symbol for Wi‑Fi, short names", MenuBarSymbols.shortName(chrome))
+        let major = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+        check(major < 27 || MenuBarManager.usesNative, "macOS \(major): \(major >= 27 ? "native allow-list hiding available" : "classic divider hiding")", "native=\(MenuBarManager.usesNative)")
+        PandaBar.show()
+        pump(0.2)
+        check(PandaBar.isOpen, "Panda Bar opens", PandaBar.itemTitlesForTesting.joined(separator: ", "))
+        PandaBar.close()
+    }
+
     private static func aiUsageTests() {
         let fm = FileManager.default
         let dir = outDir.appendingPathComponent("claude-test", isDirectory: true)

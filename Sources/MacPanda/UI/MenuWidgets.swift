@@ -3,7 +3,7 @@ import AppKit
 /// The widgets the 🐼 panel can show, one per tool. Order and visibility live in Prefs
 /// (Dashboard → Menu Bar). Widgets of tools that are switched off are skipped automatically.
 enum MenuWidget: String, CaseIterable, Codable {
-    case clipboard, screenshot, aiUsage, fileTools, linkCleaner, battery
+    case clipboard, screenshot, aiUsage, fileTools, videos, linkCleaner, battery
 
     var module: ModuleID {
         switch self {
@@ -12,6 +12,7 @@ enum MenuWidget: String, CaseIterable, Codable {
         case .aiUsage: .aiUsage
         case .fileTools: .fileTools
         case .linkCleaner: .linkCleaner
+        case .videos: .videos
         case .battery: .battery
         }
     }
@@ -23,6 +24,7 @@ enum MenuWidget: String, CaseIterable, Codable {
         case .aiUsage: "Live 5-hour and weekly bars per account"
         case .fileTools: "File Tools tiles"
         case .linkCleaner: "On/off switch and count"
+        case .videos: "Downloads in progress; open the Downloads window"
         case .battery: "Charge, state and limit marker"
         }
     }

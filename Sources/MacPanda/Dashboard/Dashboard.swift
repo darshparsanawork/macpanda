@@ -6,7 +6,7 @@ import ServiceManagement
 @MainActor
 final class Dashboard: NSWindowController, NSWindowDelegate {
     enum Page: String, CaseIterable {
-        case home, screenshot, clipboard, fileTools = "filetools", linkCleaner = "links", aiUsage = "ai", battery
+        case home, screenshot, clipboard, fileTools = "filetools", videos, menuBarIcons = "icons", linkCleaner = "links", aiUsage = "ai", battery
         case menuBar = "menubar", general, about
 
         /// The tool this page belongs to (nil for app pages).
@@ -184,6 +184,8 @@ final class Dashboard: NSWindowController, NSWindowDelegate {
         case .screenshot: content = DashboardPages.screenshot()
         case .fileTools: content = DashboardPages.fileTools()
         case .linkCleaner: content = DashboardPages.linkCleaner()
+        case .videos: content = DashboardPages.videos()
+        case .menuBarIcons: content = DashboardPages.menuBarIcons()
         case .battery: content = DashboardPages.battery()
         case .clipboard: content = DashboardPages.clipboard()
         case .aiUsage: content = AIUsagePage.build()
