@@ -274,7 +274,7 @@ final class Setup: NSWindowController, NSWindowDelegate {
             row.widthAnchor.constraint(equalTo: card.stack.widthAnchor, constant: -36 - 26).isActive = true
         }
         v.append(card)
-        v.append(Kit.wrapping("MacPanda never asks for Accessibility, Full Disk Access, Input Monitoring, camera or microphone.",
+        v.append(Kit.wrapping("Accessibility is optional (only for pasting for you). MacPanda never asks for Full Disk Access, Input Monitoring, camera or microphone.",
                               size: 11.5, color: .tertiaryLabelColor, width: 500))
         return v
     }

@@ -20,6 +20,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .fileTools: FileTools.shared.run(action)
         case .battery: Dashboard.show(.battery)
         case .linkCleaner: Dashboard.show(.linkCleaner)
+        case .clipboard: ClipboardPanel.shared.toggle()
+        case .aiUsage: Dashboard.show(.aiUsage)
         }
     }
 
@@ -31,6 +33,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.async { SelfTest.run(outputDirectory: dir) }
             return
         }
+        // Only one MacPanda: a second copy (e.g. the login agent starting while you already
+        // opened it) quits quietly with a "success" status so launchd doesn't restart it.
+        if LoginItem.handOffToAgent() { exit(0) }
+        LoginItem.waitForHandOff()
+        if LoginItem.anotherInstanceRunning() {
+            Log.event("another MacPanda is running; this copy exits")
+            exit(0)
+        }
         buildStatusItem()
         NSApp.servicesProvider = services
         NSUpdateDynamicServices()
@@ -38,10 +48,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NotificationCenter.default.addObserver(forName: ShortcutStore.didChange, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { AppDelegate.shared?.registerHotKeys() }
         }
-        // Link Cleaner follows its module switch.
-        LinkCleaner.shared.sync()
+        // Start at login / restart after a crash (launch agent), separate menu-bar icons, AI usage bridge.
+        LoginItem.sync()
+        ExtraStatusItems.shared.sync()
+        StatusBridge.syncHelper()
+        NotificationCenter.default.addObserver(forName: AIUsage.didChange, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { ExtraStatusItems.shared.updateAI() }
+        }
         NotificationCenter.default.addObserver(forName: Modules.didChange, object: nil, queue: .main) { _ in
-            MainActor.assumeIsolated { LinkCleaner.shared.sync() }
+            MainActor.assumeIsolated { ExtraStatusItems.shared.sync() }
+        }
+        if Modules.isEnabled(.aiUsage) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 30) { AIUsage.shared.refreshHistory() }
+        }
+
+        // Clipboard history + Link Cleaner share one clipboard watcher that follows their switches.
+        PasteboardMonitor.shared.sync()
+        NotificationCenter.default.addObserver(forName: Modules.didChange, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { PasteboardMonitor.shared.sync() }
+        }
+        if Modules.isEnabled(.clipboard) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 20) {
+                ClipHistory.shared.pruneNow()
+                ClipAI.shared.backfill()   // label anything copied while AI was off
+            }
         }
         // Displays plugged in / unplugged / rearranged: pull every MacPanda window back onto a visible display.
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { _ in
@@ -56,7 +86,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if CGPreflightScreenCaptureAccess() { ScreenCapturer.shared.prewarm() }
         if !Setup.resumeIfNeeded() && !Prefs.hasOnboarded {
             Prefs.hasOnboarded = true
-            if SMAppService.mainApp.status != .enabled { try? SMAppService.mainApp.register() }
             DispatchQueue.main.async { Setup.show(at: .welcome) }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { Memory.relieve() }
@@ -89,6 +118,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 FileTools.shared.open(items.filter { $0.name == "path" }.compactMap { $0.value.map { URL(fileURLWithPath: $0) } })
             case "finder": Self.perform(.fileToolsForSelection)
             case "panel", "menubar": showMenuBarPanel()
+            case "clipboard": ClipboardPanel.shared.show(query: URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "q" }?.value ?? "")
+            case "ai":
+                // macpanda://ai/live → turn on live limits for every Claude Code sign-in
+                if path == "/live" {
+                    for a in AIUsage.shared.visibleAccounts where a.kind == .claudeCode {
+                        if let d = a.configDir, let e = StatusBridge.install(configDir: d) { Log.event("live limits failed for \(d): \(e)") }
+                    }
+                }
+                Dashboard.show(.aiUsage)
             case "setup", "onboarding": Setup.show(at: Setup.Step(rawValue: Int(path.dropFirst()) ?? 0) ?? .welcome)
             case "png", "compress":
                 let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []

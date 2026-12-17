@@ -52,6 +52,8 @@ enum SelfTest {
         try? FileManager.default.removeItem(at: outDir)
         try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
         log("MacPanda \(Config.version) self-test — \(Date())")
+        // Throwaway clipboard database: the real history is never read or written.
+        ClipStore.overridePath = outDir.appendingPathComponent("clips-test.sqlite")
         let m0 = mem("baseline (launched, idle)")
 
         // 1. A synthetic "screen" with known colors and text.
@@ -125,6 +127,8 @@ enum SelfTest {
         // 5. Link Cleaner rules, helper logic, Dashboard (every page), setup assistant
         linkCleanerTests()
         helperTests()
+        clipboardTests()
+        aiUsageTests()
         let lcWasOn = Modules.isEnabled(.linkCleaner)
         Modules.setEnabled(.linkCleaner, true)
         for (i, step) in Setup.Step.allCases.enumerated() where step != .battery || ModuleID.battery.isAvailable {
@@ -389,6 +393,152 @@ enum SelfTest {
             if got == want { ok += 1 } else { check(false, "link cleaner: \(name)", "got \(got ?? "nil")") }
         }
         check(ok == cases.count, "link cleaner: \(ok)/\(cases.count) real-world links", "")
+    }
+
+    // MARK: Clipboard
+
+    /// Classifier, capture (from a private pasteboard, never the real one), search language, pins.
+    private static func clipboardTests() {
+        // Classifier
+        let kinds: [(String, ClipKind, String?)] = [
+            ("https://github.com/darshparsanawork/macpanda", .link, nil),
+            ("darsh@example.com", .email, nil),
+            ("#ff3b30", .color, nil),
+            ("+91 98765 43210", .phone, nil),
+            ("def load(path):\n    with open(path) as f:\n        return json.load(f)\n", .code, "Python"),
+            ("func greet(_ name: String) -> String {\n    let s = \"Hi \\(name)\"\n    return s\n}", .code, "Swift"),
+            ("SELECT id, email FROM users WHERE created_at > now() - interval '2 days' ORDER BY id;", .code, "SQL"),
+            ("{\"name\": \"MacPanda\", \"tools\": 6}", .json, "JSON"),
+            ("Meeting moved to Thursday at 4pm. Please bring the quarterly numbers and the draft proposal for the client.", .text, nil),
+            ("brew install ffmpeg && ffmpeg -i in.mp4 out.mp3", .code, "Shell"),
+        ]
+        var ok = 0
+        for (t, k, lang) in kinds {
+            let r = ClipClassifier.classify(t)
+            if r.kind == k && (lang == nil || r.language == lang) { ok += 1 } else { check(false, "classify: \(t.prefix(30))", "\(r.kind) \(r.language ?? "-")") }
+        }
+        check(ok == kinds.count, "clipboard classifier: \(ok)/\(kinds.count) kinds & languages", "")
+        check(ClipClassifier.looksSecret("sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789"), "secrets are detected", "API key")
+        check(!ClipClassifier.looksSecret("Meeting at 4pm"), "plain text isn't a secret", "")
+
+        // Capture from a private pasteboard with a fake "app"
+        let pb = NSPasteboard(name: .init("MacPandaSelfTest-\(UUID().uuidString)"))
+        Modules.setEnabled(.clipboard, true)
+        func copy(_ s: String) { pb.clearContents(); pb.setString(s, forType: .string); ClipHistory.shared.capture(pb, app: nil) }
+        let samples = [
+            "def parse_invoice(path):\n    data = json.load(open(path))\n    return data['total']",
+            "https://zoom.us/j/9876543210?pwd=abc",
+            "221B Baker Street, London NW1 6XE",
+            "SELECT * FROM orders WHERE status = 'paid';",
+            "Remember to renew the domain before Friday",
+        ]
+        samples.forEach(copy)
+        copy(samples[1])                              // duplicate → moves to top, no new row
+        pb.clearContents()
+        pb.setString("hunter2", forType: .string)
+        pb.setString("", forType: .init("org.nspasteboard.ConcealedType"))
+        ClipHistory.shared.capture(pb, app: nil)       // password manager copy → ignored
+        let store = ClipStore.shared
+        check(store.count == samples.count, "clipboard: captured \(samples.count) items, deduped, password-manager copy skipped", "\(store.count) rows")
+        check(store.recent(limit: 1).first?.kind == .link, "re-copying moves an item to the top", store.recent(limit: 1).first?.title ?? "-")
+
+        // Pins
+        if let addr = store.recent(limit: 10).first(where: { $0.text.contains("Baker") }) {
+            store.setPinned(addr.id, true)
+            store.rename(addr.id, "Office address")
+            check(store.pinned().first?.displayTitle == "Office address", "pin + rename", "")
+        }
+
+        // Search language (rules)
+        let t0 = Date()
+        func first(_ q: String) -> String { ClipSearch.run(q).clips.first?.title ?? "–" }
+        check(first("python").hasPrefix("def parse_invoice"), "search 'python' → the Python snippet", first("python"))
+        check(first("sql query today").hasPrefix("SELECT"), "search 'sql query today' → the SQL", first("sql query today"))
+        check(first("zoom link").contains("zoom.us"), "search 'zoom link' → the meeting link", first("zoom link"))
+        check(first("office address").contains("Baker") || first("office address") == "221B Baker Street, London NW1 6XE", "search by pin name", first("office address"))
+        check(first("pars inv").hasPrefix("def parse_invoice"), "prefix search 'pars inv'", first("pars inv"))
+        check(ClipSearch.run("code from 3 days ago").clips.isEmpty, "'code from 3 days ago' excludes today's items", "")
+        let p = ClipSearch.parse("that python code I copied two days ago from vscode", knownApps: ["Code", "Slack"])
+        check(p.filter.language == "Python" && p.filter.kinds.contains(.code) && p.filter.apps == ["Code"] && p.filter.from != nil,
+              "understands 'python code two days ago from vscode'", p.understood.joined(separator: ", "))
+        log("      search speed: 6 queries in \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
+
+        // On-device model (only where Apple Intelligence is on)
+        if ClipAI.shared.modelAvailable, Prefs.clipboardAI {
+            let sem = DispatchSemaphore(value: 0)
+            var understood: ClipAI.Understanding?
+            let t1 = Date()
+            let ai = ClipAI.shared
+            Task.detached { understood = await ai.understand("the meeting link someone sent me"); sem.signal() }
+            while sem.wait(timeout: .now()) == .timedOut { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+            check(understood != nil, "on-device AI understands a query", "\(understood.map { "kinds \($0.kinds.map(\.rawValue)) words \($0.keywords)" } ?? "nil") in \(String(format: "%.1f", Date().timeIntervalSince(t1))) s")
+        } else {
+            log("SKIP  on-device AI (\(ClipAI.shared.modelStatus))")
+        }
+        check(ClipAI.parse("```json\n{\"kinds\":[\"code\"],\"language\":\"Python\",\"app\":null,\"days_ago_from\":2,\"days_ago_to\":2,\"keywords\":[\"parse\"]}\n```")?.kinds == [.code],
+              "AI reply parsing", "")
+
+        // Panel UI snapshot (off-screen)
+        ClipboardPanel.shared.show()
+        pump(0.3)
+        if let v = ClipboardPanel.shared.viewForTesting, let img = snapshot(v) { write(img, "50-clipboard-panel.png") }
+        ClipboardPanel.shared.close()
+        ClipboardPanel.shared.show(query: "python code")
+        pump(0.3)
+        if let v = ClipboardPanel.shared.viewForTesting, let img = snapshot(v) { write(img, "51-clipboard-search.png") }
+        ClipboardPanel.shared.close()
+    }
+
+    // MARK: AI Usage
+
+    /// Status-line bridge end to end (temp config folder) and transcript parsing.
+    private static func aiUsageTests() {
+        let fm = FileManager.default
+        let dir = outDir.appendingPathComponent("claude-test", isDirectory: true)
+        let proj = dir.appendingPathComponent("projects/-Users-test-app", isDirectory: true)
+        try? fm.createDirectory(at: proj, withIntermediateDirectories: true)
+        // Synthetic transcript: 2 requests today (one duplicated line), 1 yesterday.
+        let iso = ISO8601DateFormatter(); iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        func line(_ id: String, _ date: Date, _ model: String, _ inp: Int, _ out: Int) -> String {
+            "{\"type\":\"assistant\",\"requestId\":\"req_\(id)\",\"timestamp\":\"\(iso.string(from: date))\",\"message\":{\"id\":\"msg_\(id)\",\"model\":\"\(model)\",\"usage\":{\"input_tokens\":\(inp),\"output_tokens\":\(out),\"cache_creation_input_tokens\":100,\"cache_read_input_tokens\":1000}}}"
+        }
+        let now = Date()
+        let lines = [line("a", now, "claude-opus-5-5", 1200, 300), line("a", now, "claude-opus-5-5", 1200, 300),
+                     line("b", now, "claude-sonnet-5-5", 500, 50), line("c", now.addingTimeInterval(-86400), "claude-opus-5-5", 10, 10)]
+        try? lines.joined(separator: "\n").write(to: proj.appendingPathComponent("s1.jsonl"), atomically: true, encoding: .utf8)
+        let days = Transcripts.days(configDir: dir.path, lastDays: 7)
+        let today = days.last
+        check(days.count == 2 && today?.byModel["Opus 5.5"]?.input == 1200 && today?.byModel["Sonnet 5.5"]?.output == 50,
+              "Claude Code history: tokens per day & model, duplicates counted once",
+              days.map { "\($0.date): \($0.byModel.map { "\($0.key) \(AIUsage.fmt($0.value.total))" }.joined(separator: ", "))" }.joined(separator: " | "))
+
+        // Bridge: run the real binary with sample status-line JSON.
+        let bridge = StatusBridge.bundledHelper
+        guard fm.isExecutableFile(atPath: bridge) else { log("SKIP  status-line bridge (not built)"); return }
+        try? "echo chained-ok".write(to: dir.appendingPathComponent(".macpanda-statusline-chain"), atomically: true, encoding: .utf8)
+        let json = #"{"session_id":"s1","model":{"display_name":"Opus"},"cost":{"total_cost_usd":0.42},"rate_limits":{"five_hour":{"used_percentage":23.5,"resets_at":\#(Int(now.timeIntervalSince1970) + 3600)},"seven_day":{"used_percentage":41.2,"resets_at":\#(Int(now.timeIntervalSince1970) + 86400 * 3)}}}"#
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: bridge)
+        p.environment = ["CLAUDE_CONFIG_DIR": dir.path, "HOME": fm.homeDirectoryForCurrentUser.path]
+        let inPipe = Pipe(), outPipe = Pipe()
+        p.standardInput = inPipe; p.standardOutput = outPipe
+        let t0 = Date()
+        try? p.run()
+        inPipe.fileHandleForWriting.write(Data(json.utf8)); try? inPipe.fileHandleForWriting.close()
+        p.waitUntilExit()
+        let ms = Int(Date().timeIntervalSince(t0) * 1000)
+        let printed = String(decoding: outPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        let acct = AIUsage.Account(id: "test", kind: .claudeCode, name: "Test", configDir: dir.path)
+        let live = AIUsage.shared.live(acct)
+        check(live?.fiveHour?.percent == 23.5 && live?.sevenDay?.percent == 41.2 && printed == "chained-ok",
+              "status-line bridge records limits and keeps your own status line", "5h \(live?.fiveHour?.percent ?? -1)% · 7d \(live?.sevenDay?.percent ?? -1)% · printed '\(printed)' · \(ms) ms")
+        let withCost = Transcripts.days(configDir: dir.path, lastDays: 7).last?.cost
+        check(withCost == 0.42, "session cost recorded for the daily history", "\(withCost ?? -1)")
+        // Clean up the test's files in the real live folder.
+        let k = AIUsage.key(dir.path)
+        try? fm.removeItem(atPath: "\(AIUsage.liveFolder)/\(k).json")
+        try? fm.removeItem(atPath: "\(AIUsage.liveFolder)/\(k)-sessions.json")
+        check(Transcripts.prettyModel("claude-opus-5-5-20261101") == "Opus 5.5" && Transcripts.prettyModel("claude-3-5-haiku-20241022") == "Haiku 3.5", "model names", "")
     }
 
     /// Battery helper: read-only status and decision logic (never writes to the battery controller).

@@ -1,16 +1,24 @@
 import AppKit
 
-/// What opens when you click 🐼 in the menu bar: tiles for the tools you pinned (Dashboard → General →
-/// Menu bar panel), a battery strip, and quick links. Right-click the icon for the classic menu.
+/// What opens when you click 🐼 in the menu bar: one widget per tool, in the order you choose
+/// (Dashboard → Menu Bar). The optional separate icons (Clipboard, AI Usage) open the same widgets
+/// on their own. Right-click 🐼 for the classic menu.
 @MainActor
 final class MenuBarPanel: NSObject, NSPopoverDelegate {
     static let shared = MenuBarPanel()
     private var popover: NSPopover?
+    /// Widget shown alone (from a separate menu-bar icon), or nil for the full 🐼 panel.
+    private var only: MenuWidget?
 
     var isShown: Bool { popover?.isShown ?? false }
 
-    func toggle(from button: NSStatusBarButton) {
-        if let p = popover, p.isShown { p.performClose(nil); return }
+    func toggle(from button: NSStatusBarButton, only widget: MenuWidget? = nil) {
+        if let p = popover, p.isShown {
+            let same = widget == only
+            p.performClose(nil)
+            if same { return }
+        }
+        only = widget
         let p = NSPopover()
         p.behavior = .transient
         p.animates = true
@@ -21,12 +29,13 @@ final class MenuBarPanel: NSObject, NSPopoverDelegate {
         popover = p
         NSApp.activate(ignoringOtherApps: true)
         p.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        Log.event("menu bar panel opened")
+        if widget == .aiUsage || (widget == nil && Prefs.menuBarWidgets.contains(.aiUsage)) { AIUsage.shared.refreshHistory() }
+        Log.event("menu bar panel opened\(widget.map { " (\($0.rawValue))" } ?? "")")
     }
 
     func close() { popover?.performClose(nil) }
 
-    func viewForTesting() -> NSView { build() }
+    func viewForTesting(only widget: MenuWidget? = nil) -> NSView { only = widget; defer { only = nil }; return build() }
 
     func popoverDidClose(_ notification: Notification) {
         popover = nil
@@ -48,7 +57,7 @@ final class MenuBarPanel: NSObject, NSPopoverDelegate {
         let root = NSStackView()
         root.orientation = .vertical
         root.alignment = .leading
-        root.spacing = 12
+        root.spacing = 10
         root.edgeInsets = NSEdgeInsets(top: 14, left: 14, bottom: 12, right: 14)
         root.translatesAutoresizingMaskIntoConstraints = false
         root.widthAnchor.constraint(equalToConstant: Self.width).isActive = true
@@ -60,65 +69,45 @@ final class MenuBarPanel: NSObject, NSPopoverDelegate {
         }
 
         // Header
-        let logo = NSImageView(image: NSApp.applicationIconImage)
+        let logo = NSImageView(image: only.map { NSImage(systemSymbolName: $0.module.symbol, accessibilityDescription: nil)! } ?? NSApp.applicationIconImage)
+        logo.contentTintColor = only?.module.tint
         logo.translatesAutoresizingMaskIntoConstraints = false
-        logo.widthAnchor.constraint(equalToConstant: 26).isActive = true
-        logo.heightAnchor.constraint(equalToConstant: 26).isActive = true
-        let gear = iconButton("gearshape", tip: "Dashboard (⌘,)") { [weak self] in self?.close(); Dashboard.show(.home) }
-        let quit = iconButton("power", tip: "Quit MacPanda") { NSApp.terminate(nil) }
-        full(Kit.hstack([logo, Kit.label("MacPanda", size: 14, weight: .bold), Kit.spacer(), gear, quit], spacing: 8))
+        logo.widthAnchor.constraint(equalToConstant: 24).isActive = true
+        logo.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        let gear = iconButton("gearshape", tip: "Dashboard") { [weak self] in
+            self?.close(); Dashboard.show(self?.only?.module.page ?? .home)
+        }
+        var header: [NSView] = [logo, Kit.label(only?.module.name ?? "MacPanda", size: 14, weight: .bold), Kit.spacer(), gear]
+        if only == nil { header.append(iconButton("power", tip: "Quit MacPanda") { NSApp.terminate(nil) }) }
+        full(Kit.hstack(header, spacing: 8))
 
-        if Modules.isEnabled(.screenshot), !CGPreflightScreenCaptureAccess() {
-            let warn = Kit.button("Allow Screen Recording…", symbol: "lock.shield") { [weak self] in
-                self?.close(); ScreenshotTool.shared.showPermissionHelp()
-            }
-            full(warn)
+        if only == nil, Modules.isEnabled(.screenshot), !CGPreflightScreenCaptureAccess() {
+            full(Kit.button("Finish setup: allow Screen Recording…", symbol: "lock.shield") { [weak self] in
+                self?.close(); Setup.show(at: .permissions)
+            })
         }
 
-        let pins = Prefs.menuBarPins
-        var anyTiles = false
-        for module in ModuleID.allCases where Modules.isEnabled(module) {
-            let actions = module.actions.filter { pins.contains($0.rawValue) }
-            guard !actions.isEmpty else { continue }
-            anyTiles = true
-            root.addArrangedSubview(section(module.name.uppercased()))
-            let tiles: [NSView] = actions.map { a in
-                let t = Tile(symbol: a.symbol, title: a.shortTitle, detail: ShortcutStore.shortcut(for: a)?.display ?? "",
-                             tint: module.tint, size: Self.tile) { [weak self] in self?.run(a) }
-                t.detailColor = NSColor.labelColor.withAlphaComponent(0.72)
-                return t
+        let widgets = only.map { [$0] } ?? Prefs.menuBarWidgets
+        var shown = 0
+        for w in widgets where Modules.isEnabled(w.module) {
+            let views = widgetViews(w, inner: inner)
+            guard !views.isEmpty else { continue }
+            if only == nil { root.addArrangedSubview(section(w.module.name.uppercased())) }
+            for v in views {
+                if v is NSStackView, (v as? NSStackView)?.orientation == .horizontal, (v as? NSStackView)?.arrangedSubviews.first is Tile {
+                    root.addArrangedSubview(v)        // tile rows keep their natural width
+                } else {
+                    full(v)
+                }
             }
-            for row in stride(from: 0, to: tiles.count, by: 3) {
-                root.addArrangedSubview(Kit.hstack(Array(tiles[row..<min(row + 3, tiles.count)]), spacing: 10))
-            }
-            if module == .screenshot, LastCapture.exists {
-                full(linkRow("arrow.uturn.backward", "Reopen last screenshot") { [weak self] in
-                    self?.close(); ScreenshotTool.shared.reopenLast()
-                })
-            }
+            shown += 1
         }
-
-        if pins.contains("linkCleaner") {
-            root.addArrangedSubview(section("LINK CLEANER"))
-            let on = Modules.isEnabled(.linkCleaner)
-            let sw = Kit.toggle(on) { Modules.setEnabled(.linkCleaner, $0) }
-            sw.controlSize = .small
-            let text = on ? "On · \(Prefs.linkCleanerCount) links cleaned" : "Off · copy links without trackers"
-            full(Kit.hstack([Kit.symbol("link", size: 15, color: ModuleID.linkCleaner.tint),
-                             Kit.label(text, size: 12.5, weight: .medium), Kit.spacer(), sw], spacing: 10))
-        }
-
-        if Modules.isEnabled(.battery), pins.contains("battery"), let b = Battery.read() {
-            root.addArrangedSubview(section("BATTERY"))
-            full(BatteryStrip(status: b) { [weak self] in self?.close(); Dashboard.show(.battery) })
-        }
-
-        if !anyTiles && !pins.contains("battery") && !pins.contains("linkCleaner") {
-            full(Kit.wrapping("Nothing pinned yet. Choose tools in Customize.", size: 12, width: inner))
+        if shown == 0 {
+            full(Kit.wrapping("Nothing to show. Choose widgets in Customize.", size: 12, width: inner))
         }
 
         let footer = Kit.hstack([
-            linkButton("Customize…") { [weak self] in self?.close(); Dashboard.show(.general) },
+            linkButton("Customize…") { [weak self] in self?.close(); Dashboard.show(.menuBar) },
             Kit.spacer(),
             Kit.label(String(format: "%.0f MB", Memory.footprintMB()), size: 11, color: .secondaryLabelColor),
         ])
@@ -137,6 +126,78 @@ final class MenuBarPanel: NSObject, NSPopoverDelegate {
         container.layoutSubtreeIfNeeded()
         container.setFrameSize(root.fittingSize)
         return container
+    }
+
+    // MARK: Widgets
+
+    private func widgetViews(_ w: MenuWidget, inner: CGFloat) -> [NSView] {
+        switch w {
+        case .screenshot, .fileTools:
+            let pins = Prefs.menuBarPins
+            let actions = w.module.actions.filter { pins.contains($0.rawValue) && $0 != .clipboardHistory }
+            var out: [NSView] = []
+            let tiles: [NSView] = actions.map { a in
+                let t = Tile(symbol: a.symbol, title: a.shortTitle, detail: ShortcutStore.shortcut(for: a)?.display ?? "",
+                             tint: w.module.tint, size: Self.tile) { [weak self] in self?.run(a) }
+                t.detailColor = NSColor.labelColor.withAlphaComponent(0.72)
+                return t
+            }
+            for row in stride(from: 0, to: tiles.count, by: 3) { out.append(Kit.hstack(Array(tiles[row..<min(row + 3, tiles.count)]), spacing: 10)) }
+            if w == .screenshot, LastCapture.exists {
+                out.append(linkRow("arrow.uturn.backward", "Reopen last screenshot") { [weak self] in self?.close(); ScreenshotTool.shared.reopenLast() })
+            }
+            return out
+
+        case .clipboard:
+            var out: [NSView] = []
+            let sc = ShortcutStore.shortcut(for: .clipboardHistory)?.display ?? ""
+            out.append(SearchPill(text: "Search clipboard…", shortcut: sc) { [weak self] in
+                self?.close(); DispatchQueue.main.async { ClipboardPanel.shared.show() }
+            })
+            let store = ClipStore.shared
+            let pins = store.pinned().prefix(3)
+            let recent = store.recent(limit: only == nil ? 4 : 8)
+            for c in Array(pins) + recent {
+                out.append(MiniClipRow(clip: c) { [weak self] in
+                    self?.close()
+                    ClipHistory.shared.copy(c)
+                    Toast.show("Copied", symbol: "doc.on.clipboard", detail: c.safeTitle, duration: 1.4)
+                })
+            }
+            if pins.isEmpty && recent.isEmpty { out.append(Kit.label("Copy something and it shows up here.", size: 12, color: .secondaryLabelColor)) }
+            return out
+
+        case .linkCleaner:
+            let on = Modules.isEnabled(.linkCleaner)
+            let sw = Kit.toggle(on) { Modules.setEnabled(.linkCleaner, $0) }
+            sw.controlSize = .small
+            let text = on ? "On · \(Prefs.linkCleanerCount) links cleaned" : "Off · copy links without trackers"
+            return [Kit.hstack([Kit.symbol("link", size: 15, color: ModuleID.linkCleaner.tint), Kit.label(text, size: 12.5, weight: .medium), Kit.spacer(), sw], spacing: 10)]
+
+        case .aiUsage:
+            let usage = AIUsage.shared
+            var out: [NSView] = []
+            for a in usage.visibleAccounts.prefix(only == nil ? 2 : 5) {
+                out.append(Kit.label(a.name, size: 12, weight: .semibold))
+                if let l = usage.live(a), l.fiveHour != nil || l.sevenDay != nil {
+                    if let w = l.fiveHour { out.append(UsageBar(title: "5-hour", window: w)) }
+                    if let w = l.sevenDay { out.append(UsageBar(title: "Weekly", window: w)) }
+                } else {
+                    let today = usage.history[a.id]?.last { $0.date == AIUsagePage.dayString(Date()) }
+                    let detail = a.kind == .claudeCode && !(a.configDir.map { StatusBridge.isInstalled(configDir: $0) } ?? false)
+                        ? "Turn on live limits in the Dashboard" : "Today: \(AIUsage.fmt(today?.total.total ?? 0)) tokens"
+                    out.append(Kit.label(detail, size: 11.5, color: .secondaryLabelColor))
+                }
+            }
+            if usage.visibleAccounts.isEmpty {
+                out.append(Kit.button("Add an account…", symbol: "plus") { [weak self] in self?.close(); Dashboard.show(.aiUsage) })
+            }
+            return out
+
+        case .battery:
+            guard let b = Battery.read() else { return [] }
+            return [BatteryStrip(status: b) { [weak self] in self?.close(); Dashboard.show(.battery) }]
+        }
     }
 
     private func section(_ s: String) -> NSView {

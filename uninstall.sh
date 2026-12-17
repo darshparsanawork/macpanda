@@ -3,6 +3,8 @@
 set -euo pipefail
 APP="MacPanda"; BUNDLE_ID="com.macpanda.app"
 
+launchctl bootout "gui/$(id -u)/com.macpanda.agent" >/dev/null 2>&1 || true
+rm -f "$HOME/Library/LaunchAgents/com.macpanda.agent.plist"
 osascript -e "quit app \"$APP\"" >/dev/null 2>&1 || true
 sleep 0.5
 pkill -x "$APP" 2>/dev/null || true
@@ -22,6 +24,19 @@ if [[ -f /Library/LaunchDaemons/com.macpanda.battery-helper.plist ]]; then
   echo "✓ Battery Helper removed, normal charging restored"
 fi
 rm -rf /Users/Shared/MacPanda 2>/dev/null || true
+
+# Claude Code status lines: put back what was there before MacPanda's AI Usage bridge.
+for dir in "$HOME/.claude" "$HOME"/.claude-*; do
+  s="$dir/settings.json"
+  [[ -f "$s" ]] && grep -q macpanda-statusline "$s" 2>/dev/null || continue
+  if [[ -s "$dir/.macpanda-statusline-chain" ]]; then
+    plutil -replace statusLine.command -string "$(cat "$dir/.macpanda-statusline-chain")" "$s" 2>/dev/null || true
+  else
+    plutil -remove statusLine "$s" 2>/dev/null || true
+  fi
+  rm -f "$dir/.macpanda-statusline-chain"
+  echo "✓ Restored Claude Code's status line in $dir"
+done
 
 # Restore macOS's own screenshot shortcuts (MacPanda may have taken them over).
 for e in "28 51 20 1179648" "29 51 20 1441792" "30 52 21 1179648" "31 52 21 1441792" "184 53 23 1179648"; do

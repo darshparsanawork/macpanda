@@ -6,29 +6,29 @@ import ServiceManagement
 @MainActor
 final class Dashboard: NSWindowController, NSWindowDelegate {
     enum Page: String, CaseIterable {
-        case home, screenshot, fileTools = "filetools", linkCleaner = "links", battery, general, about
+        case home, screenshot, clipboard, fileTools = "filetools", linkCleaner = "links", aiUsage = "ai", battery
+        case menuBar = "menubar", general, about
+
+        /// The tool this page belongs to (nil for app pages).
+        var module: ModuleID? { ModuleID.allCases.first { $0.page == self } }
 
         var title: String {
+            if let m = module { return m.name }
             switch self {
-            case .home: "Home"
-            case .screenshot: ModuleID.screenshot.name
-            case .fileTools: ModuleID.fileTools.name
-            case .linkCleaner: ModuleID.linkCleaner.name
-            case .battery: ModuleID.battery.name
-            case .general: "General"
-            case .about: "About"
+            case .home: return "Home"
+            case .menuBar: return "Menu Bar"
+            case .general: return "General"
+            default: return "About"
             }
         }
 
         var symbol: String {
+            if let m = module { return m.symbol }
             switch self {
-            case .home: "square.grid.2x2"
-            case .screenshot: ModuleID.screenshot.symbol
-            case .fileTools: ModuleID.fileTools.symbol
-            case .linkCleaner: ModuleID.linkCleaner.symbol
-            case .battery: ModuleID.battery.symbol
-            case .general: "gearshape"
-            case .about: "info.circle"
+            case .home: return "square.grid.2x2"
+            case .menuBar: return "menubar.rectangle"
+            case .general: return "gearshape"
+            default: return "info.circle"
             }
         }
     }
@@ -71,7 +71,7 @@ final class Dashboard: NSWindowController, NSWindowDelegate {
         window.delegate = self
         build()
         window.center()
-        for name in [Modules.didChange, FileTools.ffmpegDidChange, ChargeLimit.didChange, LinkCleaner.didClean] {
+        for name in [Modules.didChange, FileTools.ffmpegDidChange, ChargeLimit.didChange, LinkCleaner.didClean, AIUsage.didChange] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.reload() }
             })
@@ -113,16 +113,14 @@ final class Dashboard: NSWindowController, NSWindowDelegate {
         addSection("OVERVIEW")
         add(.home)
         addSection("TOOLS")
-        add(.screenshot)
-        add(.fileTools)
-        add(.linkCleaner)
-        if ModuleID.battery.isAvailable { add(.battery) }
+        for m in ModuleID.allCases where m.isAvailable { add(m.page) }
         let soon = Kit.label("More tools coming", size: 11, color: .tertiaryLabelColor)
         let soonRow = Kit.hstack([NSView(frame: NSRect(x: 0, y: 0, width: 6, height: 1)), soon, Kit.spacer()])
         sidebar.addArrangedSubview(soonRow)
         soonRow.widthAnchor.constraint(equalTo: sidebar.widthAnchor).isActive = true
         sidebar.setCustomSpacing(18, after: soonRow)
         addSection("APP")
+        add(.menuBar)
         add(.general)
         add(.about)
         sidebar.translatesAutoresizingMaskIntoConstraints = false
@@ -186,6 +184,9 @@ final class Dashboard: NSWindowController, NSWindowDelegate {
         case .fileTools: content = DashboardPages.fileTools()
         case .linkCleaner: content = DashboardPages.linkCleaner()
         case .battery: content = DashboardPages.battery()
+        case .clipboard: content = DashboardPages.clipboard()
+        case .aiUsage: content = AIUsagePage.build()
+        case .menuBar: content = DashboardPages.menuBar()
         case .general: content = DashboardPages.general()
         case .about: content = DashboardPages.about()
         }

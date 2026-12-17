@@ -71,7 +71,8 @@ else
   ARCH_FLAGS=()
   [[ "${MACPANDA_UNIVERSAL:-0}" == "1" ]] && ARCH_FLAGS=(--arch arm64 --arch x86_64)   # needs full Xcode
   if ! { swift build -c release --product "$APP" ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} \
-         && swift build -c release --product macpanda-battery-helper ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"}; } >"$LOG" 2>&1; then
+         && swift build -c release --product macpanda-battery-helper ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"} \
+         && swift build -c release --product macpanda-statusline ${ARCH_FLAGS[@]+"${ARCH_FLAGS[@]}"}; } >"$LOG" 2>&1; then
     grep -E "error:" "$LOG" | head -20 >&2 || tail -30 "$LOG" >&2
     die "Build failed — full log: build/build.log"
   fi
@@ -88,6 +89,9 @@ else
   cp "$BIN_DIR/macpanda-battery-helper" "$APP_SRC/Contents/Library/LaunchServices/macpanda-battery-helper"
   strip -x "$APP_SRC/Contents/Library/LaunchServices/macpanda-battery-helper" 2>/dev/null || true
   cp "$ROOT/Resources/Info.plist" "$APP_SRC/Contents/Info.plist"
+  # The Claude Code status-line bridge. (The login agent is written by MacPanda itself on first launch.)
+  cp "$BIN_DIR/macpanda-statusline" "$APP_SRC/Contents/MacOS/macpanda-statusline"
+  strip -x "$APP_SRC/Contents/MacOS/macpanda-statusline" 2>/dev/null || true
   cp "$ROOT/Resources/AppIcon.icns" "$APP_SRC/Contents/Resources/AppIcon.icns"
   if [[ -n "${MACPANDA_VERSION:-}" ]]; then
     /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${MACPANDA_VERSION#v}" "$APP_SRC/Contents/Info.plist"
@@ -107,7 +111,9 @@ else
     IDENTITY="MacPanda Signing"
     KC_ARGS=(--keychain "$KC")
   fi
-  # Nested code first (the helper), then the bundle.
+  # Nested code first (the helpers), then the bundle.
+  codesign --force --sign "$IDENTITY" ${KC_ARGS[@]+"${KC_ARGS[@]}"} --identifier "com.macpanda.statusline" --timestamp=none \
+    "$APP_SRC/Contents/MacOS/macpanda-statusline" >/dev/null 2>&1 || die "Code signing the status-line bridge failed."
   codesign --force --sign "$IDENTITY" ${KC_ARGS[@]+"${KC_ARGS[@]}"} --identifier "com.macpanda.battery-helper" --timestamp=none \
     "$APP_SRC/Contents/Library/LaunchServices/macpanda-battery-helper" >/dev/null 2>&1 || die "Code signing the battery helper failed."
   codesign --force --sign "$IDENTITY" ${KC_ARGS[@]+"${KC_ARGS[@]}"} --identifier "$BUNDLE_ID" --timestamp=none "$APP_SRC" >/dev/null 2>&1 \
@@ -131,6 +137,8 @@ if [[ -d "/Applications/Clipshot.app" || -d "$HOME/Applications/Clipshot.app" ]]
 fi
 
 if pgrep -x "$APP" >/dev/null 2>&1; then
+  # Unload the login agent first so launchd doesn't restart the old copy while it's being replaced.
+  launchctl bootout "gui/$(id -u)/com.macpanda.agent" >/dev/null 2>&1 || true
   osascript -e "quit app \"$APP\"" >/dev/null 2>&1 || true
   for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -x "$APP" >/dev/null || break; sleep 0.2; done
   pkill -x "$APP" 2>/dev/null || true

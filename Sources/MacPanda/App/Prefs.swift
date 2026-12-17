@@ -132,6 +132,30 @@ enum Prefs {
         get { d.object(forKey: "fileCloseAfterRun") as? Bool ?? true }
         set { d.set(newValue, forKey: "fileCloseAfterRun") }
     }
+    // Clipboard
+    static var clipboardMaxItems: Int {
+        get { d.object(forKey: "clipboardMaxItems") as? Int ?? 1000 }
+        set { d.set(newValue, forKey: "clipboardMaxItems") }
+    }
+    static var clipboardMaxDays: Int {
+        get { d.object(forKey: "clipboardMaxDays") as? Int ?? 30 }
+        set { d.set(newValue, forKey: "clipboardMaxDays") }
+    }
+    /// On-device AI for search understanding and labels (Apple Intelligence, when available).
+    static var clipboardAI: Bool {
+        get { d.object(forKey: "clipboardAI") as? Bool ?? true }
+        set { d.set(newValue, forKey: "clipboardAI") }
+    }
+    /// ⏎ pastes into the app you came from (needs Accessibility to send ⌘V); otherwise it copies.
+    static var clipboardPasteDirectly: Bool {
+        get { d.object(forKey: "clipboardPasteDirectly") as? Bool ?? true }
+        set { d.set(newValue, forKey: "clipboardPasteDirectly") }
+    }
+    static var clipboardExcludedApps: [String] {
+        get { d.stringArray(forKey: "clipboardExcludedApps") ?? ClipHistory.defaultExcluded }
+        set { d.set(newValue, forKey: "clipboardExcludedApps") }
+    }
+
     // Link Cleaner
     static var linkCleanerToast: Bool {
         get { d.object(forKey: "linkCleanerToast") as? Bool ?? true }

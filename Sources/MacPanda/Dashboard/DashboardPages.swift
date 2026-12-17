@@ -11,7 +11,7 @@ enum DashboardPages {
         Kit.vstack([Kit.label(t, size: 24, weight: .bold), Kit.wrapping(subtitle, size: 13, width: 620)], spacing: 6)
     }
 
-    private static func moduleHeader(_ m: ModuleID) -> NSView {
+    static func moduleHeader(_ m: ModuleID) -> NSView {
         let badge = IconBadge(symbol: m.symbol, tint: m.tint, size: 48)
         let text = Kit.vstack([Kit.label(m.name, size: 22, weight: .bold), Kit.wrapping(m.tagline, size: 13, width: 420)], spacing: 4)
         let sw = Kit.toggle(Modules.isEnabled(m)) { on in Modules.setEnabled(m, on) }
@@ -19,7 +19,7 @@ enum DashboardPages {
         return Kit.hstack([badge, text, Kit.spacer(), swLabel, sw], spacing: 14)
     }
 
-    private static func page(_ views: [NSView]) -> NSView {
+    static func page(_ views: [NSView]) -> NSView {
         let s = Kit.vstack(views, spacing: 18)
         for v in views where v is Card || v is NSBox {
             v.widthAnchor.constraint(equalTo: s.widthAnchor).isActive = true
@@ -53,7 +53,7 @@ enum DashboardPages {
         }
     }
 
-    private static func banner(_ text: String, symbol: String, tint: NSColor, button: String, action: @escaping @MainActor () -> Void) -> Card {
+    static func banner(_ text: String, symbol: String, tint: NSColor, button: String, action: @escaping @MainActor () -> Void) -> Card {
         let c = Card()
         let icon = Kit.symbol(symbol, size: 18, weight: .semibold, color: tint)
         c.add(Kit.hstack([icon, Kit.wrapping(text, size: 12.5, color: .labelColor, width: 380), Kit.spacer(),
@@ -463,8 +463,12 @@ enum DashboardPages {
     static func general() -> NSView {
         var views: [NSView] = [title("General", "App-wide settings.")]
         let c = Card()
-        c.add(SettingRow("Launch MacPanda at login", control: Kit.toggle(SMAppService.mainApp.status == .enabled) { on in
-            do { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } } catch { NSSound.beep() }
+        c.add(SettingRow("Open at login", detail: LoginItem.needsApproval
+                            ? "Allow MacPanda in System Settings → General → Login Items & Extensions"
+                            : "Starts quietly at login and restarts itself if it ever crashes",
+                         control: Kit.toggle(LoginItem.wanted) { on in
+            LoginItem.wanted = on
+            if LoginItem.needsApproval { LoginItem.openSettings() }
         }))
         let perm = CGPreflightScreenCaptureAccess()
         c.add(SettingRow("Screen Recording permission", detail: "Needed by the Screenshot Tool", control: perm
@@ -477,30 +481,6 @@ enum DashboardPages {
         }))
         views.append(c)
 
-        let bar = Card(title: "Menu bar panel", subtitle: "Choose what appears when you click the 🐼 in the menu bar.")
-        var pins = Prefs.menuBarPins
-        for a in Action.allCases where Modules.isEnabled(a.module) {
-            bar.add(SettingRow(a.title, detail: a.module.name, symbol: a.symbol, control: Kit.toggle(pins.contains(a.rawValue)) { on in
-                pins = Prefs.menuBarPins
-                if on { if !pins.contains(a.rawValue) { pins.append(a.rawValue) } } else { pins.removeAll { $0 == a.rawValue } }
-                Prefs.menuBarPins = pins
-            }))
-        }
-        bar.add(SettingRow("Link Cleaner switch", detail: "Turn link cleaning on/off from the panel", symbol: "link",
-                           control: Kit.toggle(pins.contains("linkCleaner")) { on in
-                               var p = Prefs.menuBarPins
-                               if on { if !p.contains("linkCleaner") { p.append("linkCleaner") } } else { p.removeAll { $0 == "linkCleaner" } }
-                               Prefs.menuBarPins = p
-                           }))
-        if Modules.isEnabled(.battery) {
-            bar.add(SettingRow("Battery status", detail: "Charge, state and limit", symbol: "battery.75percent",
-                               control: Kit.toggle(pins.contains("battery")) { on in
-                                   var p = Prefs.menuBarPins
-                                   if on { if !p.contains("battery") { p.append("battery") } } else { p.removeAll { $0 == "battery" } }
-                                   Prefs.menuBarPins = p
-                               }))
-        }
-        views.append(bar)
 
         let danger = Card(title: "Reset")
         danger.add(SettingRow("Reset all settings and shortcuts", control: Kit.button("Reset…") {

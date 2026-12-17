@@ -25,3 +25,15 @@ Known open item: after OCR (Apple's document engine) and media conversions have 
 | 7.5 MB image PDF (2 pages of pure noise, worst case) → under 1 MB | 898 KB in 2.9 s | `make test` |
 | Memory: idle → during a quick action → after | 15 MB → 39 MB → 32 MB | app log, `footprint` |
 | Menu-bar panel open | 16 MB | panel footer |
+
+## v1.3 (Clipboard, AI Usage, always-on agent; same Mac, 2026-12-17)
+
+| What | Result | Source |
+|---|---|---|
+| Idle memory with clipboard monitor + AI icon running | 13–23 MB | installed app log, `footprint` |
+| Clipboard: 6 plain-words searches (rules + SQLite FTS5) | 4 ms total | `make test` |
+| Clipboard: on-device AI reading of a query (Apple Foundation Models) | 1–3 s (first call slowest); rules answer instantly meanwhile | `make test` |
+| Clipboard capture of a copied Python snippet | recorded as Code · Python within one poll (0.35 s) | installed app, `pbcopy` probe (then deleted) |
+| Status-line bridge run (Claude Code → MacPanda, chained command) | 309 ms incl. process start | `make test` |
+| Crash restart by the login agent | new process within ~10 s (launchd throttle) | `kill -9`, installed app |
+| Self-test | 64 PASS, 0 FAIL | `make test` |
