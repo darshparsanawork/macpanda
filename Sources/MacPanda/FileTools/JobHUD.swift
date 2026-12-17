@@ -30,6 +30,10 @@ final class JobHUD {
     private let total: Int
     private var outputs: [URL] = []
     private var finished = false
+    private let started = Date()
+    private var undoButton: NSButton!
+    /// Why the batch is being slowed down (battery, heat, memory), shown under the progress.
+    var gentleReason: String?
 
     static func show(title: String, total: Int) -> JobHUD {
         let h = JobHUD(title: title, total: total)
@@ -73,6 +77,9 @@ final class JobHUD {
         button.isBordered = false
         button.contentTintColor = NSColor.white.withAlphaComponent(0.7)
         button.toolTip = "Cancel"
+        undoButton = Kit.button("Undo", symbol: "arrow.uturn.backward") { [weak self] in self?.undo() }
+        undoButton.isHidden = true
+        undoButton.controlSize = .small
 
         let lead = NSView()
         for v in [spinner, icon] as [NSView] {
@@ -85,7 +92,7 @@ final class JobHUD {
         lead.widthAnchor.constraint(equalToConstant: 24).isActive = true
         lead.heightAnchor.constraint(equalToConstant: 24).isActive = true
         let text = Kit.vstack([title, detail, bar], spacing: 4)
-        let row = Kit.hstack([lead, text, button], spacing: 12)
+        let row = Kit.hstack([lead, text, undoButton, button], spacing: 10)
         row.edgeInsets = NSEdgeInsets(top: 12, left: 16, bottom: 12, right: 12)
         row.translatesAutoresizingMaskIntoConstraints = false
         fx.addSubview(row)
@@ -110,10 +117,13 @@ final class JobHUD {
     func update(done: Int, fraction: Double) {
         guard !finished else { return }
         bar.value = fraction
-        detail.stringValue = total > 1 ? "\(done) of \(total) done · \(Int(fraction * 100))%" : "\(Int(fraction * 100))%"
+        var parts = [total > 1 ? "\(done) of \(total) done" : "\(Int(fraction * 100))%"]
+        if let eta = Self.eta(started: started, fraction: fraction) { parts.append(eta) }
+        if let g = gentleReason { parts.append(g) }
+        detail.stringValue = parts.joined(separator: " · ")
     }
 
-    func finish(ok: Bool, message: String, detail d: String?, outputs: [URL]) {
+    func finish(ok: Bool, message: String, detail d: String?, outputs: [URL], longJob: Bool = false) {
         finished = true
         self.outputs = outputs
         spinner.stopAnimation(nil)
@@ -127,9 +137,12 @@ final class JobHUD {
         if ok && !outputs.isEmpty {
             button.image = NSImage(systemSymbolName: "folder", accessibilityDescription: "Show in Finder")
             button.toolTip = "Show in Finder"
+            undoButton.isHidden = SelfTest.isRunning
         }
+        // A long job stays until you look at it (and plays a soft sound); short ones fade out.
+        if longJob && ok { NSSound(named: "Glass")?.play(); return }
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: ok ? 4_500_000_000 : 7_000_000_000)
+            try? await Task.sleep(nanoseconds: ok ? 6_000_000_000 : 8_000_000_000)
             self.dismiss()
         }
     }
@@ -141,6 +154,28 @@ final class JobHUD {
         } else {
             onCancel?()
         }
+    }
+
+    /// Moves what was just made to the Trash (the originals are never touched).
+    private func undo() {
+        let made = outputs.filter { FileManager.default.fileExists(atPath: $0.path) }
+        NSWorkspace.shared.recycle(made) { _, _ in }
+        title.stringValue = "Undone · \(made.count) file\(made.count == 1 ? "" : "s") moved to the Trash"
+        detail.stringValue = "Originals untouched"
+        undoButton.isHidden = true
+        outputs = []
+        button.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Close")
+        Task { @MainActor in try? await Task.sleep(nanoseconds: 2_500_000_000); self.dismiss() }
+    }
+
+    /// "about 40 s left" once there's enough progress to tell.
+    static func eta(started: Date, fraction: Double) -> String? {
+        let elapsed = Date().timeIntervalSince(started)
+        guard fraction > 0.05, fraction < 0.99, elapsed > 2 else { return nil }
+        let left = elapsed / fraction * (1 - fraction)
+        if left < 5 { return "a few seconds left" }
+        if left < 90 { return "about \(Int(left.rounded())) s left" }
+        return "about \(Int((left / 60).rounded())) min left"
     }
 
     private func dismiss() {

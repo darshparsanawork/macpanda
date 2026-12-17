@@ -51,16 +51,21 @@ final class FileTools {
         let progress = ProgressTracker(count: count)
         let task = Task {
             do {
-                let out = try await FileJobs.run(action, inputs: usable, options: opts) { i, f in
+                let out = try await FileJobs.run(action, inputs: usable, options: opts, interactive: false, onGentle: { reason in
+                    DispatchQueue.main.async { MainActor.assumeIsolated { hud.gentleReason = reason } }
+                }) { i, f in
                     let (done, fraction) = progress.update(i, f)
                     DispatchQueue.main.async { MainActor.assumeIsolated { hud.update(done: done, fraction: fraction) } }
                 }
                 let secs = Date().timeIntervalSince(t0)
                 let after = out.outputs.reduce(Int64(0)) { $0 + FileToolsPanel.size(of: $1) }
                 NSWorkspace.shared.activateFileViewerSelecting(Array(out.outputs.prefix(200)))
-                hud.finish(ok: true, message: JobHUD.summary(files: out.outputs.count, seconds: secs, before: before, after: after),
-                           detail: out.notes.count == 1 ? out.notes[0] : nil, outputs: out.outputs)
+                hud.finish(ok: !out.outputs.isEmpty || !out.notes.isEmpty,
+                           message: out.outputs.isEmpty ? "Nothing to do" : JobHUD.summary(files: out.outputs.count, seconds: secs, before: before, after: after),
+                           detail: out.notes.count == 1 ? out.notes[0] : out.notes.isEmpty ? nil : "\(out.notes.count) notes · open Show for details",
+                           outputs: out.outputs, longJob: secs > 20)
                 Log.event("quick action \(actionID) done in \(String(format: "%.2f", secs)) s, \(out.outputs.count) outputs")
+                Memory.relieve()
             } catch is CancellationError {
                 hud.finish(ok: false, message: "Cancelled", detail: nil, outputs: [])
             } catch {
@@ -151,6 +156,7 @@ final class FileToolsPanel: NSWindowController, NSWindowDelegate {
     private var isRunning: Bool { runTask != nil }
     private var lastOutputs: [URL] = []
     private var showAll = false
+    private var gentle: String?
 
     private let content = DropView()
     private let header = NSStackView()
@@ -494,6 +500,9 @@ final class FileToolsPanel: NSWindowController, NSWindowDelegate {
                 row("Pages", Kit.hstack([Kit.number(Double(options.pages)) { [weak self] in self?.options.pages = Int($0) }, Kit.label("per file", color: .secondaryLabelColor)]))
             case .mp3Quality:
                 break
+            case .bgStyle:
+                row("Background", Kit.popup(["Transparent (PNG)", "White (JPEG)"], selected: options.bgWhite ? 1 : 0) { [weak self] in self?.options.bgWhite = $0 == 1 })
+                row("Framing", Kit.popup(["Whole photo", "Crop to the subject"], selected: options.bgCrop ? 1 : 0) { [weak self] in self?.options.bgCrop = $0 == 1 })
             case .targetSize:
                 let presets = CompressPreset.all
                 let idx = presets.firstIndex { $0.kb == options.targetKB }
@@ -588,13 +597,20 @@ final class FileToolsPanel: NSWindowController, NSWindowDelegate {
 
         runTask = Task { [weak self] in
             do {
-                let outcome = try await FileJobs.run(action, inputs: inputs, options: opts) { index, fraction in
+                let outcome = try await FileJobs.run(action, inputs: inputs, options: opts, interactive: true, onGentle: { reason in
+                    DispatchQueue.main.async { MainActor.assumeIsolated { self?.gentle = reason } }
+                }) { index, fraction in
                     let (done, overall) = tracker.update(index, fraction)
                     DispatchQueue.main.async {
                         MainActor.assumeIsolated {
                             guard let self else { return }
                             self.progress.doubleValue = overall
-                            if itemCount > 1 { self.status.stringValue = "\(done) of \(itemCount) done · \(Int(overall * 100))%" }
+                            let eta = JobHUD.eta(started: t0, fraction: overall)
+                            var parts = [itemCount > 1 ? "\(done) of \(itemCount) done" : "\(Int(overall * 100))%"]
+                            if itemCount > 1 { parts.append("\(Int(overall * 100))%") }
+                            if let eta { parts.append(eta) }
+                            if let g = self.gentle { parts.append(g) }
+                            self.status.stringValue = parts.joined(separator: " · ")
                         }
                     }
                 }

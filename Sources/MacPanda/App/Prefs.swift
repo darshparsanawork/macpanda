@@ -122,6 +122,14 @@ enum Prefs {
         all[actionID] = q
         d.set(all, forKey: "fileQuality")
     }
+    static var bgCrop: Bool {
+        get { d.bool(forKey: "bgCrop") }
+        set { d.set(newValue, forKey: "bgCrop") }
+    }
+    static var bgWhite: Bool {
+        get { d.bool(forKey: "bgWhite") }
+        set { d.set(newValue, forKey: "bgWhite") }
+    }
     static var mp3Quality: Int {
         get { d.object(forKey: "mp3Quality") as? Int ?? 1 }
         set { d.set(newValue, forKey: "mp3Quality") }

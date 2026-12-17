@@ -89,6 +89,7 @@ enum Demo {
         editor()
         links()
         files()
+        backgroundRemoval()
         setup()
         tour()
 
@@ -395,6 +396,27 @@ enum Demo {
         r.finish()
     }
 
+    private static func backgroundRemoval() {
+        let src = URL(fileURLWithPath: "/Library/User Pictures/Animals/Parrot.heic").resolvingSymlinksInPath()
+        guard FileManager.default.fileExists(atPath: src.path) else { return }
+        let dir = outDir.appendingPathComponent("bg", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let copy = dir.appendingPathComponent("Parrot.heic")
+        try? FileManager.default.copyItem(at: src, to: copy)
+        guard let cut = try? BackgroundRemover.run(copy, crop: false, whiteBackground: false),
+              let before = NSImage(contentsOf: copy), let after = NSImage(contentsOf: cut) else { return }
+        let r = Recorder("remove-background")
+        for (img, checker, ms, cap) in [(before, false, 1600, "Right-click a photo → MacPanda → Remove background"),
+                                        (after, true, 2600, "One click: the subject, full resolution, transparent PNG"),
+                                        (after, false, 1800, "Or on white (JPEG) · works on HEIC, JPEG, PNG, WebP, RAW")] {
+            let v = PhotoCard(image: img, checker: checker)
+            let w = host(v, size: v.frame.size)
+            r.frame(v, ms, cap, chrome: false)
+            w.orderOut(nil)
+        }
+        r.finish()
+    }
+
     private static func setup() {
         let r = Recorder("setup")
         for step in Setup.Step.allCases where step != .battery || ModuleID.battery.isAvailable {
@@ -503,5 +525,32 @@ private extension NSImage {
             return true
         }
         return img
+    }
+}
+
+/// A photo on a card, optionally over a transparency checkerboard (README animation only).
+final class PhotoCard: NSView {
+    private let image: NSImage
+    private let checker: Bool
+    init(image: NSImage, checker: Bool) {
+        self.image = image; self.checker = checker
+        super.init(frame: NSRect(x: 0, y: 0, width: 560, height: 560))
+    }
+    required init?(coder: NSCoder) { fatalError() }
+    override func draw(_ dirtyRect: NSRect) {
+        let r = bounds.insetBy(dx: 24, dy: 24)
+        NSBezierPath(roundedRect: r, xRadius: 14, yRadius: 14).addClip()
+        if checker {
+            let s: CGFloat = 16
+            for y in stride(from: r.minY, to: r.maxY, by: s) {
+                for x in stride(from: r.minX, to: r.maxX, by: s) {
+                    (Int((x - r.minX) / s + (y - r.minY) / s) % 2 == 0 ? NSColor(white: 0.93, alpha: 1) : NSColor(white: 0.8, alpha: 1)).setFill()
+                    NSRect(x: x, y: y, width: s, height: s).fill()
+                }
+            }
+        } else {
+            NSColor.white.setFill(); r.fill()
+        }
+        image.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1)
     }
 }

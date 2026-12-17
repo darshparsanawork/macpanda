@@ -333,6 +333,36 @@ enum SelfTest {
         check(photos.first?.title == "Convert 5 images to PNG" && photos.contains { $0.id == "img2pdf" }, "Finder menu: 5 photos → PNG + combine to PDF",
               photos.prefix(4).map(\.title).joined(separator: " · "))
 
+        check(photos.contains { $0.id == "removebg" } && !Suggest.items(for: [URL(fileURLWithPath: "/tmp/a.mp4")]).contains { $0.id == "mp4" },
+              "Finder menu: photos offer Remove background; MP4s don't offer Convert to MP4", "")
+
+        // Background removal (Apple's on-device subject model) on a sample photo macOS ships
+        let parrot = URL(fileURLWithPath: "/Library/User Pictures/Animals/Parrot.heic").resolvingSymlinksInPath()
+        if FileManager.default.fileExists(atPath: parrot.path) {
+            let copy = dir.appendingPathComponent("Parrot.heic")
+            try? FileManager.default.copyItem(at: parrot, to: copy)
+            let tb0 = Date()
+            do {
+                let out = try BackgroundRemover.run(copy, crop: false, whiteBackground: false)
+                let src = CGImageSourceCreateWithURL(out as CFURL, nil)
+                let p = src.flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any] }
+                let alpha = (p?[kCGImagePropertyHasAlpha] as? Bool) ?? false
+                // A corner pixel should now be transparent, the centre opaque.
+                var cornerA = 255, centreA = 0
+                if let img = src.flatMap({ CGImageSourceCreateImageAtIndex($0, 0, nil) }),
+                   let ctx = CGContext(data: nil, width: img.width, height: img.height, bitsPerComponent: 8, bytesPerRow: img.width * 4,
+                                       space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+                    ctx.draw(img, in: CGRect(x: 0, y: 0, width: img.width, height: img.height))
+                    if let d = ctx.data?.assumingMemoryBound(to: UInt8.self) {
+                        cornerA = Int(d[3])
+                        centreA = Int(d[(img.height / 2 * img.width + img.width / 2) * 4 + 3])
+                    }
+                }
+                check(alpha && cornerA < 20 && centreA > 235, "remove background: subject kept, background transparent",
+                      String(format: "%.2f s, corner α %d, centre α %d", Date().timeIntervalSince(tb0), cornerA, centreA))
+            } catch { check(false, "remove background", error.localizedDescription) }
+        } else { log("SKIP  remove background (no sample photo)") }
+
         // Bulk runs in parallel with unique output names
         let batchDir = dir.appendingPathComponent("batch", isDirectory: true)
         try? FileManager.default.createDirectory(at: batchDir, withIntermediateDirectories: true)

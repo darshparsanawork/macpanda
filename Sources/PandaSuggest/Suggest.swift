@@ -67,21 +67,27 @@ public enum Suggest {
         func item(_ id: String, _ title: String, _ symbol: String, asks: Bool = false) -> Item { Item(id: id, title: title, symbol: symbol, asksFirst: asks) }
 
         var out: [Item] = []
+        let exts = Set(urls.map { $0.pathExtension.lowercased() })
+        func all(_ e: Set<String>) -> Bool { exts.isSubset(of: e) }   // skip "convert to what it already is"
         switch k {
         case .video?:
             out = [conv("mp3", "MP3", "music.note"), conv("m4a", "M4A", "waveform"),
-                   item("hevc", many ? "Compress \(noun(.video, n))" : "Compress video", "arrow.down.right.and.arrow.up.left"),
-                   conv("mp4", "MP4", "film"), item("gif", many ? "Make \(n) GIFs" : "Make a GIF", "photo.stack"), conv("wav", "WAV", "waveform.path")]
+                   item("hevc", many ? "Compress \(noun(.video, n))" : "Compress video", "arrow.down.right.and.arrow.up.left")]
+            if !all(["mp4"]) { out.append(conv("mp4", "MP4", "film")) }
+            out += [item("gif", many ? "Make \(n) GIFs" : "Make a GIF", "photo.stack"), conv("wav", "WAV", "waveform.path")]
         case .audio?:
-            out = [conv("mp3", "MP3", "music.note"), conv("m4a", "M4A", "waveform"), conv("wav", "WAV", "waveform.path")]
+            if !all(["mp3"]) { out.append(conv("mp3", "MP3", "music.note")) }
+            if !all(["m4a", "aac"]) { out.append(conv("m4a", "M4A", "waveform")) }
+            if !all(["wav"]) { out.append(conv("wav", "WAV", "waveform.path")) }
         case .image?:
-            let allPNG = urls.allSatisfy { $0.pathExtension.lowercased() == "png" }
-            if !allPNG { out.append(conv("png", "PNG", "photo")) }
+            // iPhone photos (HEIC/HEIF, ProRAW DNG), WebP, AVIF, TIFF, BMP, GIF, PNG, JPEG…
+            if !all(["png"]) { out.append(conv("png", "PNG", "photo")) }
+            if !all(["jpg", "jpeg"]) { out.append(conv("jpg", "JPEG", "photo")) }
+            out.append(item("removebg", many ? "Remove background from \(noun(.image, n))" : "Remove background", "wand.and.stars"))
             out.append(item("compress", many ? "Compress \(noun(.image, n)) to a size…" : "Compress to a size…", "arrow.down.right.and.arrow.up.left.circle", asks: true))
-            out.append(conv("jpg", "JPEG", "photo"))
             if many { out.append(item("img2pdf", "Combine \(n) images into one PDF", "doc.richtext")) }
             out.append(item("resize", many ? "Resize \(noun(.image, n))…" : "Resize…", "arrow.up.left.and.arrow.down.right", asks: true))
-            out.append(conv("heic", "HEIC", "photo"))
+            if !all(["heic", "heif"]) { out.append(conv("heic", "HEIC", "photo")) }
         case .pdf?:
             out = [item("compress", many ? "Compress \(noun(.pdf, n)) to a size…" : "Compress to a size…", "arrow.down.right.and.arrow.up.left.circle", asks: true)]
             if many { out.append(item("pdfmerge", "Merge \(n) PDFs into one", "doc.on.doc.fill")) }

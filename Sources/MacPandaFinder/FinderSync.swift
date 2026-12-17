@@ -28,7 +28,7 @@ final class FinderSync: FIFinderSync {
         let top = NSMenuItem(title: "MacPanda", action: nil, keyEquivalent: "")
         top.image = Self.pandaIcon
         let sub = NSMenu(title: "MacPanda")
-        for (i, s) in Suggest.items(for: urls).prefix(6).enumerated() {
+        for (i, s) in Suggest.items(for: urls).prefix(7).enumerated() {
             let item = NSMenuItem(title: s.title, action: #selector(runSuggestion(_:)), keyEquivalent: "")
             item.target = self
             item.tag = i

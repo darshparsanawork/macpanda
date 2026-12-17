@@ -58,6 +58,9 @@ struct JobOptions {
     /// 0 = best quality, 1 = balanced, 2 = smallest. What it means depends on the action
     /// (see `FileAction.qualityHints`). Remembered per action.
     var quality = 1
+    /// Remove background: crop to the subject / put it on white (JPEG) instead of transparent.
+    var bgCrop = Prefs.bgCrop
+    var bgWhite = Prefs.bgWhite
 
     init() {}
     /// Options with the remembered quality for this action.
@@ -65,6 +68,8 @@ struct JobOptions {
 
     func remember(actionID: String? = nil) {
         if let actionID { Prefs.setFileQuality(actionID, quality) }
+        Prefs.bgCrop = bgCrop
+        Prefs.bgWhite = bgWhite
         Prefs.compressTargetKB = targetKB
         Prefs.compressKeepFormat = keepFormat
         Prefs.splitSizeMB = sizeMB
@@ -75,7 +80,7 @@ struct JobOptions {
     }
 }
 
-enum OptionKind { case sizeMB, sizeOrRows, pages, mp3Quality, maxImage, targetSize, compressFormat }
+enum OptionKind { case sizeMB, sizeOrRows, pages, mp3Quality, maxImage, targetSize, compressFormat, bgStyle }
 
 /// Upload-size presets for "Compress to size". Values in KB.
 enum CompressPreset {
@@ -92,7 +97,7 @@ enum CompressPreset {
 
 /// One thing File Tools can do. `together` actions consume all inputs at once (merge, zip, …).
 struct FileAction: Identifiable {
-    enum Group: String, CaseIterable { case convert = "Convert", compress = "Compress", split = "Split", merge = "Merge & Join", archive = "Archive" }
+    enum Group: String, CaseIterable { case image = "Image tools", convert = "Convert", compress = "Compress", split = "Split", merge = "Merge & Join", archive = "Archive" }
 
     let id: String
     let group: Group
@@ -127,13 +132,17 @@ struct FileAction: Identifiable {
         FileAction(id: "gif", group: .convert, title: "Convert to GIF", subtitle: "12 fps, up to 720 px wide",
                    symbol: "photo.stack", kinds: [.video], needsFFmpeg: true, outExt: "gif"),
         // Convert — images & PDF
-        FileAction(id: "png", group: .convert, title: "Convert to PNG", subtitle: "Lossless · works everywhere (HEIC, WebP, TIFF → PNG)",
+        FileAction(id: "png", group: .convert, title: "Convert to PNG", subtitle: "Lossless · works everywhere (HEIC, DNG, WebP, AVIF, TIFF → PNG)",
                    symbol: "photo", kinds: [.image], outExt: "png"),
-        FileAction(id: "jpg", group: .convert, title: "Convert to JPEG", subtitle: "Smaller photos",
+        FileAction(id: "jpg", group: .convert, title: "Convert to JPEG", subtitle: "Most compatible · iPhone HEIC & ProRAW → JPEG, keeps date & camera info",
                    symbol: "photo", kinds: [.image], outExt: "jpg"),
         FileAction(id: "heic", group: .convert, title: "Convert to HEIC", subtitle: "Apple's small, high-quality format",
                    symbol: "photo", kinds: [.image], outExt: "heic"),
-        FileAction(id: "resize", group: .convert, title: "Resize images", subtitle: "Fit within a maximum size",
+        // Image tools
+        FileAction(id: "removebg", group: .image, title: "Remove background",
+                   subtitle: "One click · keeps the subject, full resolution, on this Mac",
+                   symbol: "wand.and.stars", kinds: [.image], options: [.bgStyle], outExt: "png"),
+        FileAction(id: "resize", group: .image, title: "Resize images", subtitle: "Fit within a maximum size",
                    symbol: "arrow.up.left.and.arrow.down.right", kinds: [.image], options: [.maxImage]),
         FileAction(id: "img2pdf", group: .convert, title: "Combine images into one PDF", subtitle: "In the selected order",
                    symbol: "doc.richtext", kinds: [.image], together: true, outExt: "pdf"),
@@ -229,6 +238,7 @@ enum Proc {
         var env = ProcessInfo.processInfo.environment
         env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         p.environment = env
+        p.qualityOfService = WorkBudget.processQoS     // background-friendly unless the user is watching
         let errPipe = Pipe()
         p.standardError = errPipe
         if let stdoutTo {

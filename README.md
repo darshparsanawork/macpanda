@@ -149,7 +149,8 @@ Right-click files or folders in Finder → **MacPanda ▸**. The menu lists only
 |---|---|
 | A video | Convert to MP3 · M4A · Compress video · MP4 · Make a GIF · WAV |
 | 6 videos | Convert 6 videos to MP3 · Compress 6 videos · Make 6 GIFs… |
-| 12 photos | Convert 12 images to PNG · Compress to a size… · JPEG · Combine 12 images into one PDF · Resize… |
+| iPhone photos (HEIC, ProRAW DNG), WebP, AVIF, TIFF… | Convert to PNG · Convert to JPEG (most compatible, keeps date & camera info) · **Remove background** · Compress to a size… · Combine into one PDF · Resize… |
+| iPhone videos (MOV) | Convert to MP4 (instant when it's already H.264) · MP3 · M4A (instant copy of the audio) · Compress video · Make a GIF |
 | PDFs | Compress to a size… · Merge into one · Pages to PNG · Split… |
 | CSVs, text, archives, folders | Split… · Merge · Extract · Compress to ZIP · Split into ZIPs for email… |
 
@@ -160,7 +161,23 @@ Right-click files or folders in Finder → **MacPanda ▸**. The menu lists only
 
 - **One click runs it.** A small card shows progress (*4 of 6 done · 71%*), with Cancel. When it's done, Finder selects the results and the card shows the saving (*640 MB → 58 MB*). Items ending in … ask first.
 - **More options…** opens the File Tools window: the suggestions as big buttons, every other action one click away, **Best · Balanced · Smallest** quality (what each means is shown, e.g. *HEVC · up to 1080p*, *~190 kbps*, *540 px · 12 fps*), sizes, and where to save (next to the originals, Downloads, or any folder). Your choices are remembered per action.
-- **Fast:** several files run at once (images use every core, audio one encoder per file, video two hardware encodes), and the Finder menu is built from file names alone, so it opens instantly even for hundreds of files.
+### ✂️ Remove background
+
+<p align="center"><img src="docs/images/demo-remove-background.gif" alt="Remove background: a parrot photo, then the cut-out on transparency, then on white" width="44%"></p>
+
+One click in Finder (MacPanda → **Remove background**), or Image tools in the File Tools window. It uses Apple's own subject-lifting model, the one behind "Lift subject" in Photos, running on the Mac's Neural Engine. Nothing is uploaded and nothing is downloaded.
+
+- **Sharp edges at full resolution:** the subject is found on a ≤ 2048 px copy (fast, light), then the mask is brought back to full size with an edge-preserving upsample guided by the photo itself, so outlines and fur stay crisp.
+- **Transparent PNG** by default; **white background (JPEG)** and **crop to the subject** are one choice away. The photo's date and camera details are kept.
+- Measured on an M2 Pro: a 512 px photo in 0.4 s, a 36 MP photo in about 1.1 s; memory is handed back right after.
+
+### ⚡️ Fast without overloading your Mac
+
+- **Shortcuts instead of re-encoding:** an iPhone MOV that's already H.264 becomes an MP4 by repackaging (75 MB in 0.12 s, no quality loss); M4A copies AAC audio straight out (0.07 s); a video that's already compact HEVC is left alone.
+- **Adapts as it runs:** before each file starts, MacPanda checks the Mac's performance cores, heat, Low Power Mode, battery and memory pressure. Big batches use every core when plugged in and cool, slow down by themselves when the Mac warms up or runs on battery (the progress card says why), and speed back up after. Huge files go one at a time.
+- **Memory-aware:** each file's working memory is estimated up front (a 48 MP photo needs far more than a 12 MP one), and the batch stays within about a fifth of your RAM.
+- **Polite:** one-click jobs run at background priority so the Mac stays responsive; ffmpeg gets only its share of cores; the Finder menu is built from file names alone, so it opens instantly even for hundreds of files.
+- **Easy to take back:** the progress card shows time left, then **Undo** (moves the new files to the Trash; originals are never touched). Long jobs wait for you with a soft sound instead of disappearing.
 
 | Group | Actions |
 |---|---|
