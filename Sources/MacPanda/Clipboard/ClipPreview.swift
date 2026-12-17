@@ -45,9 +45,40 @@ final class ClipPreview: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     func clear() { show(nil) }
+    private var highlight: [String] = []
+    private var value: String?
 
-    func show(_ c: Clip?) {
-        guard c != current || c == nil else { return }
+    /// Several items selected: what will be pasted together.
+    func showMany(_ clips: [Clip]) {
+        current = nil
+        header.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        content.subviews.forEach { $0.removeFromSuperview() }
+        actions.arrangedSubviews.forEach { $0.removeFromSuperview() }
+        header.addArrangedSubview(chip("\(clips.count) items", tint: ModuleID.clipboard.tint))
+        let tv = NSTextView()
+        tv.isEditable = false
+        tv.drawsBackground = false
+        tv.font = .systemFont(ofSize: 12.5)
+        tv.textColor = .labelColor
+        tv.string = clips.map { String($0.text.prefix(2000)) }.joined(separator: "\n")
+        let sv = NSScrollView()
+        sv.documentView = tv
+        sv.hasVerticalScroller = true
+        sv.drawsBackground = false
+        tv.autoresizingMask = [.width]
+        tv.isVerticallyResizable = true
+        tv.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        fill(sv, inset: 0)
+        meta.stringValue = "Pasted together in this order, one per line."
+        actions.addArrangedSubview(Kit.button("Paste Together", symbol: "arrow.down.doc", prominent: true) { [weak self] in self?.onAction?(.paste) })
+        actions.addArrangedSubview(Kit.button("Pin All", symbol: "pin") { [weak self] in self?.onAction?(.pin) })
+        actions.addArrangedSubview(Kit.button("", symbol: "trash") { [weak self] in self?.onAction?(.delete) })
+    }
+
+    func show(_ c: Clip?, highlight words: [String] = [], value v: String? = nil) {
+        guard c != current || c == nil || words != highlight || v != value else { return }
+        highlight = words
+        value = v
         current = c
         header.arrangedSubviews.forEach { $0.removeFromSuperview() }
         content.subviews.forEach { $0.removeFromSuperview() }
@@ -116,6 +147,27 @@ final class ClipPreview: NSView {
             else if c.kind == .json, let pretty = Self.prettyJSON(c.text) { body = pretty }
             else { body = String(c.text.prefix(20_000)) + (c.text.count > 20_000 ? "\n…" : "") }
             tv.string = body
+            // Show where the search matched (and the exact value the Best-match row pastes).
+            if let storage = tv.textStorage, !(c.sensitive && Prefs.clipboardHidePasswords && revealedID != c.id) {
+                let ns = body as NSString
+                func mark(_ needle: String, _ color: NSColor) {
+                    var r = NSRange(location: 0, length: ns.length)
+                    var n = 0
+                    while n < 200 {
+                        let f = ns.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive], range: r)
+                        if f.location == NSNotFound { break }
+                        storage.addAttribute(.backgroundColor, value: color, range: f)
+                        r = NSRange(location: f.location + f.length, length: ns.length - f.location - f.length)
+                        n += 1
+                    }
+                }
+                for w in highlight where w.count >= 2 { mark(w, NSColor.systemYellow.withAlphaComponent(0.28)) }
+                if let value, !value.isEmpty {
+                    mark(value, ModuleID.clipboard.tint.withAlphaComponent(0.35))
+                    let first = ns.range(of: value, options: .caseInsensitive)
+                    if first.location != NSNotFound { DispatchQueue.main.async { tv.scrollRangeToVisible(first) } }
+                }
+            }
             tv.isHorizontallyResizable = false
             tv.textContainer?.widthTracksTextView = true
             let sv = NSScrollView()
@@ -153,11 +205,17 @@ final class ClipPreview: NSView {
         if c.kind == .image { m.append("\(c.imageWidth)×\(c.imageHeight) px · \(ByteCountFormatter.string(fromByteCount: Int64(c.bytes), countStyle: .file))") }
         if c.kind == .image, !c.text.isEmpty { m.append("contains text") }
         if let t = c.tags, !t.isEmpty { m.append("✨ " + t.replacingOccurrences(of: " ", with: ", ")) }
+        if let f = c.facts, !f.isEmpty { m.append("noticed: " + f.replacingOccurrences(of: " ", with: ", ")) }
+        if c.richType != nil { m.append("keeps formatting (⇧⏎ pastes plain)") }
         meta.stringValue = m.joined(separator: "  ·  ")
 
         // Actions
         let direct = Prefs.clipboardPasteDirectly && AXIsProcessTrusted()
-        actions.addArrangedSubview(Kit.button(direct ? "Paste" : "Copy", symbol: direct ? "arrow.down.doc" : "doc.on.doc", prominent: true) { [weak self] in self?.onAction?(.paste) })
+        let pasteTitle = value.map { v in (direct ? "Paste " : "Copy ") + (v.count > 18 ? String(v.prefix(16)) + "…" : v) } ?? (direct ? "Paste" : "Copy")
+        actions.addArrangedSubview(Kit.button(pasteTitle, symbol: direct ? "arrow.down.doc" : "doc.on.doc", prominent: true) { [weak self] in self?.onAction?(.paste) })
+        if c.kind != .image && c.kind != .file {
+            actions.addArrangedSubview(Kit.button("Edit", symbol: "pencil") { [weak self] in self?.onAction?(.edit) })
+        }
         actions.addArrangedSubview(Kit.button(c.pinned ? "Unpin" : "Pin", symbol: c.pinned ? "pin.slash" : "pin") { [weak self] in self?.onAction?(.pin) })
         switch c.kind {
         case .link: actions.addArrangedSubview(Kit.button("Open", symbol: "safari") { [weak self] in self?.onAction?(.open) })

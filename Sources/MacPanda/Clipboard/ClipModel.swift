@@ -78,6 +78,12 @@ struct Clip: Equatable, Identifiable {
     var imageHeight: Int
     var bytes: Int
     var hash: String
+    /// Words noticed at copy time ("otp address amount…"), searchable.
+    var facts: String? = nil
+    /// A one-time code found in the item (the Best match row pastes just this).
+    var code: String? = nil
+    /// "rtf" or "html" when the copy carried formatting (kept and pasted back; ⇧⏎ pastes plain).
+    var richType: String? = nil
 
     var displayTitle: String { customTitle?.isEmpty == false ? customTitle! : title }
 

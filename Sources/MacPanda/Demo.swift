@@ -125,6 +125,16 @@ enum Demo {
         _ = add("#4F46E5", "Figma", minutesAgo: 75)
         _ = add("Tr0ub4dor&3-xQ9!", "Passwords", minutesAgo: 35, title: "Password · Passwords", password: true)
         _ = add("Thanks for the update! Let's ship it on Friday.", "Slack", minutesAgo: 18)
+        // A one-time code and an address, with the facts noticed at copy time
+        for (t, app, mins) in [("Your HDFC Bank OTP is 482913. Do not share it with anyone.", "Messages", 6.0),
+                               ("Ship to: Flat 12, Sunrise Apartments, MG Road, Bengaluru 560001", "Notes", 60.0 * 30)] {
+            let c = ClipClassifier.classify(t)
+            let f = ClipFacts.detect(t, kind: c.kind, app: app)
+            var clip = Clip.make(kind: c.kind, text: t, title: f.title ?? c.title, app: app, bundle: nil, source: nil, hash: "demo:" + t, bytes: t.utf8.count)
+            clip.facts = f.words.joined(separator: " "); clip.code = f.code
+            clip.created = now.addingTimeInterval(-mins * 60); clip.firstCopied = clip.created
+            ClipStore.shared.upsert(clip)
+        }
         _ = add("https://github.com/darshparsanawork/macpanda", "Safari", minutesAgo: 2, source: "https://github.com/darshparsanawork/macpanda")
         if let address { ClipStore.shared.setPinned(address, true); ClipStore.shared.rename(address, "Office address") }
         if let standup { ClipStore.shared.setPinned(standup, true); ClipStore.shared.rename(standup, "Daily standup (Zoom)") }
@@ -197,10 +207,15 @@ enum Demo {
             for ch in q { s.append(ch); panel.demoType(s); r.frame(v(), 55, caption, chrome: false) }
             r.frame(v(), hold, caption, chrome: false)
         }
-        type("python code from yesterday", hold: 2200, "Search in plain words")
-        type("zoom link", hold: 1800, "Search in plain words")
-        type("sql from tableplus", hold: 1800, "It knows the app each copy came from")
-        type("password", hold: 1800, "Passwords are kept too, marked with a key")
+        type("otp", hold: 2400, "Best match: ⏎ pastes just the code")
+        type("delivery address", hold: 2000, "Everyday words: finds the address")
+        type("python code from yesterday", hold: 2000, "Search in plain words")
+        type("6543", hold: 1600, "Finds numbers and words inside text")
+        type("sql from tableplus", hold: 1700, "It knows the app each copy came from")
+        type("password", hold: 1600, "Passwords are kept too, marked with a key")
+        panel.demoType("")
+        panel.demoMove(1); panel.demoMove(1, extend: true); panel.demoMove(1, extend: true)
+        r.frame(v(), 2200, "⇧↓ select several · ⏎ pastes them together", chrome: false)
         panel.demoType("")
         panel.demoSelect { $0.text.hasPrefix("SELECT") }
         r.frame(v(), 1000, "Pin what you reuse", chrome: false)

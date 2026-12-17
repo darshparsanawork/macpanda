@@ -50,26 +50,48 @@ final class ClipStore {
         CREATE INDEX IF NOT EXISTS clips_created ON clips(created DESC);
         CREATE INDEX IF NOT EXISTS clips_pinned ON clips(pinned, pin_order);
         CREATE VIRTUAL TABLE IF NOT EXISTS clips_fts USING fts5(body, title, tags, app, language, tokenize='unicode61 remove_diacritics 2');
-        CREATE TRIGGER IF NOT EXISTS clips_ai AFTER INSERT ON clips BEGIN
-          INSERT INTO clips_fts(rowid, body, title, tags, app, language) VALUES (new.id, substr(new.text, 1, 50000),
-            coalesce(new.custom_title, '') || ' ' || new.title, coalesce(new.tags, ''), coalesce(new.app, '') || ' ' || coalesce(new.source_url, ''), coalesce(new.language, ''));
+        """)
+        // v1.7 columns (added in place; existing rows keep working).
+        for col in ["facts TEXT", "otp TEXT", "rich BLOB", "rich_type TEXT"] { exec("ALTER TABLE clips ADD COLUMN \(col)", quiet: true) }
+        // Substring index (trigram): finds "9876" inside a phone number or "voice" inside "invoice".
+        let hadTrigram = tableExists("clips_tri")
+        exec("CREATE VIRTUAL TABLE IF NOT EXISTS clips_tri USING fts5(body, tokenize='trigram')")
+        // Triggers keep both indexes in step (re-created so older databases pick up new columns).
+        let ftsRow = "coalesce(new.custom_title, '') || ' ' || new.title, coalesce(new.tags, '') || ' ' || coalesce(new.facts, ''), coalesce(new.app, '') || ' ' || coalesce(new.source_url, ''), coalesce(new.language, '')"
+        let triRow = "substr(new.text, 1, 20000) || ' ' || coalesce(new.custom_title, '') || ' ' || new.title"
+        exec("""
+        DROP TRIGGER IF EXISTS clips_ai; DROP TRIGGER IF EXISTS clips_ad; DROP TRIGGER IF EXISTS clips_au;
+        CREATE TRIGGER clips_ai AFTER INSERT ON clips BEGIN
+          INSERT INTO clips_fts(rowid, body, title, tags, app, language) VALUES (new.id, substr(new.text, 1, 50000), \(ftsRow));
+          INSERT INTO clips_tri(rowid, body) VALUES (new.id, \(triRow));
         END;
-        CREATE TRIGGER IF NOT EXISTS clips_ad AFTER DELETE ON clips BEGIN
+        CREATE TRIGGER clips_ad AFTER DELETE ON clips BEGIN
           DELETE FROM clips_fts WHERE rowid = old.id;
+          DELETE FROM clips_tri WHERE rowid = old.id;
         END;
-        CREATE TRIGGER IF NOT EXISTS clips_au AFTER UPDATE OF text, title, custom_title, tags, app, source_url, language ON clips BEGIN
+        CREATE TRIGGER clips_au AFTER UPDATE OF text, title, custom_title, tags, facts, app, source_url, language ON clips BEGIN
           DELETE FROM clips_fts WHERE rowid = old.id;
-          INSERT INTO clips_fts(rowid, body, title, tags, app, language) VALUES (new.id, substr(new.text, 1, 50000),
-            coalesce(new.custom_title, '') || ' ' || new.title, coalesce(new.tags, ''), coalesce(new.app, '') || ' ' || coalesce(new.source_url, ''), coalesce(new.language, ''));
+          INSERT INTO clips_fts(rowid, body, title, tags, app, language) VALUES (new.id, substr(new.text, 1, 50000), \(ftsRow));
+          DELETE FROM clips_tri WHERE rowid = old.id;
+          INSERT INTO clips_tri(rowid, body) VALUES (new.id, \(triRow));
         END;
         """)
+        if !hadTrigram {
+            exec("INSERT INTO clips_tri(rowid, body) SELECT id, substr(text, 1, 20000) || ' ' || coalesce(custom_title, '') || ' ' || title FROM clips")
+        }
+    }
+
+    private func tableExists(_ name: String) -> Bool {
+        guard let st = Stmt(db, "SELECT 1 FROM sqlite_master WHERE name = ?") else { return false }
+        st.bindAll([name])
+        return st.step()
     }
 
     @discardableResult
-    private func exec(_ sql: String) -> Bool {
+    private func exec(_ sql: String, quiet: Bool = false) -> Bool {
         var err: UnsafeMutablePointer<CChar>?
         let ok = sqlite3_exec(db, sql, nil, nil, &err) == SQLITE_OK
-        if !ok, let err { Log.event("sqlite: \(String(cString: err))"); sqlite3_free(err) }
+        if !ok, let err { if !quiet { Log.event("sqlite: \(String(cString: err))") }; sqlite3_free(err) }
         return ok
     }
 
@@ -92,6 +114,7 @@ final class ClipStore {
             case let x as Int64: sqlite3_bind_int64(s, i, x)
             case let x as Double: sqlite3_bind_double(s, i, x)
             case let x as Bool: sqlite3_bind_int(s, i, x ? 1 : 0)
+            case let x as Data: _ = x.withUnsafeBytes { sqlite3_bind_blob(s, i, $0.baseAddress, Int32(x.count), Stmt.transient) }
             default: sqlite3_bind_null(s, i)
             }
         }
@@ -101,9 +124,13 @@ final class ClipStore {
         func str(_ i: Int32) -> String? { sqlite3_column_text(s, i).map { String(cString: $0) } }
         func int(_ i: Int32) -> Int { Int(sqlite3_column_int64(s, i)) }
         func dbl(_ i: Int32) -> Double { sqlite3_column_double(s, i) }
+        func blob(_ i: Int32) -> Data? {
+            guard let p = sqlite3_column_blob(s, i) else { return nil }
+            return Data(bytes: p, count: Int(sqlite3_column_bytes(s, i)))
+        }
     }
 
-    private static let columns = "id, kind, text, title, custom_title, app, bundle, source_url, created, first_copied, use_count, pinned, pin_order, sensitive, language, tags, image, img_w, img_h, bytes, hash"
+    private static let columns = "id, kind, text, title, custom_title, app, bundle, source_url, created, first_copied, use_count, pinned, pin_order, sensitive, language, tags, image, img_w, img_h, bytes, hash, facts, otp, rich_type"
 
     private func row(_ st: Stmt) -> Clip {
         Clip(id: Int64(st.int(0)), kind: ClipKind(rawValue: st.str(1) ?? "text") ?? .text, text: st.str(2) ?? "",
@@ -111,7 +138,7 @@ final class ClipStore {
              created: Date(timeIntervalSince1970: st.dbl(8)), firstCopied: Date(timeIntervalSince1970: st.dbl(9)),
              useCount: st.int(10), pinned: st.int(11) != 0, pinOrder: st.dbl(12), sensitive: st.int(13) != 0,
              language: st.str(14), tags: st.str(15), imageFile: st.str(16), imageWidth: st.int(17), imageHeight: st.int(18),
-             bytes: st.int(19), hash: st.str(20) ?? "")
+             bytes: st.int(19), hash: st.str(20) ?? "", facts: st.str(21), code: st.str(22), richType: st.str(23))
     }
 
     private func query(_ sql: String, _ args: [Any?] = []) -> [Clip] {
@@ -138,9 +165,12 @@ final class ClipStore {
                 return id(forHash: c.hash)
             }
         }
-        guard let st = Stmt(db, "INSERT INTO clips(kind, text, title, custom_title, app, bundle, source_url, created, first_copied, use_count, pinned, pin_order, sensitive, language, tags, image, img_w, img_h, bytes, hash) VALUES (?,?,?,?,?,?,?,?,?,1,0,0,?,?,?,?,?,?,?,?)") else { return nil }
-        st.bindAll([c.kind.rawValue, c.text, c.title, c.customTitle, c.appName, c.appBundleID, c.sourceURL, now, now,
-                    c.sensitive, c.language, c.tags, c.imageFile, c.imageWidth, c.imageHeight, c.bytes, c.hash])
+        guard let st = Stmt(db, "INSERT INTO clips(kind, text, title, custom_title, app, bundle, source_url, created, first_copied, use_count, pinned, pin_order, sensitive, language, tags, image, img_w, img_h, bytes, hash, facts, otp, rich_type, rich) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)") else { return nil }
+        st.bindAll([c.kind.rawValue, c.text, c.title, c.customTitle, c.appName, c.appBundleID, c.sourceURL, now,
+                    c.firstCopied.timeIntervalSince1970, c.useCount, c.pinned, c.pinOrder,
+                    c.sensitive, c.language, c.tags, c.imageFile, c.imageWidth, c.imageHeight, c.bytes, c.hash,
+                    c.facts, c.code, c.richType, pendingRich])
+        pendingRich = nil
         guard st.run() else { return nil }
         notify()
         return sqlite3_last_insert_rowid(db)
@@ -210,6 +240,7 @@ final class ClipStore {
         for c in query("SELECT \(Self.columns) FROM clips WHERE pinned = 0 AND image IS NOT NULL") { if let f = c.imageFile { removeImage(f) } }
         exec("DELETE FROM clips WHERE pinned = 0")
         exec("INSERT INTO clips_fts(clips_fts) VALUES('optimize')")
+        exec("INSERT INTO clips_tri(clips_tri) VALUES('optimize')")
         notify()
     }
 
@@ -227,6 +258,60 @@ final class ClipStore {
         }
         exec("COMMIT")
         notify()
+    }
+
+    /// Formatting (RTF/HTML) to store with the next `upsert` (kept out of `Clip` to keep lists light).
+    var pendingRich: Data?
+
+    func richData(_ id: Int64) -> Data? {
+        guard let st = Stmt(db, "SELECT rich FROM clips WHERE id = ?") else { return nil }
+        st.bindAll([id])
+        return st.step() ? st.blob(0) : nil
+    }
+
+    /// Puts back items deleted a moment ago (Undo). Keeps their ids, pins and dates.
+    func restore(_ clips: [Clip], rich: [Int64: Data]) {
+        exec("BEGIN")
+        for c in clips {
+            guard let st = Stmt(db, "INSERT OR IGNORE INTO clips(id, kind, text, title, custom_title, app, bundle, source_url, created, first_copied, use_count, pinned, pin_order, sensitive, language, tags, image, img_w, img_h, bytes, hash, facts, otp, rich_type, rich) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)") else { continue }
+            st.bindAll([c.id, c.kind.rawValue, c.text, c.title, c.customTitle, c.appName, c.appBundleID, c.sourceURL,
+                        c.created.timeIntervalSince1970, c.firstCopied.timeIntervalSince1970, c.useCount, c.pinned, c.pinOrder,
+                        c.sensitive, c.language, c.tags, c.imageFile, c.imageWidth, c.imageHeight, c.bytes, c.hash,
+                        c.facts, c.code, c.richType, rich[c.id]])
+            _ = st.run()
+        }
+        exec("COMMIT")
+        notify()
+    }
+
+    /// Deletes rows but keeps image files for a possible Undo; `purgeImages` removes them later.
+    func deleteKeepingFiles(_ ids: [Int64]) {
+        exec("BEGIN")
+        for id in ids { if let st = Stmt(db, "DELETE FROM clips WHERE id = ?") { st.bindAll([id]); _ = st.run() } }
+        exec("COMMIT")
+        notify()
+    }
+
+    func purgeImages(_ files: [String]) { files.forEach(removeImage) }
+
+    func clips(_ ids: [Int64]) -> [Clip] {
+        guard !ids.isEmpty else { return [] }
+        let byID = Dictionary(uniqueKeysWithValues: query("SELECT \(Self.columns) FROM clips WHERE id IN (" + ids.map(String.init).joined(separator: ",") + ")").map { ($0.id, $0) })
+        return ids.compactMap { byID[$0] }
+    }
+
+    /// Substring search (trigram index), each part ≥ 3 characters, all must appear.
+    func searchSubstrings(_ parts: [String], filter f: Filter) -> [Clip] {
+        let terms = parts.filter { $0.count >= 3 }.map { "\"" + $0.replacingOccurrences(of: "\"", with: "") + "\"" }
+        guard !terms.isEmpty, let st = Stmt(db, "SELECT rowid FROM clips_tri WHERE clips_tri MATCH ? LIMIT 400") else { return [] }
+        st.bindAll([terms.joined(separator: " AND ")])
+        var ids: [Int64] = []
+        while st.step() { ids.append(Int64(st.int(0))) }
+        guard !ids.isEmpty else { return [] }
+        var g = f
+        g.fts = nil
+        g.ids = ids
+        return search(g)
     }
 
     // MARK: Reads
@@ -258,6 +343,8 @@ final class ClipStore {
         var language: String?
         var pinnedOnly = false
         var limit = 200
+        /// Restrict to these ids (from another index).
+        var ids: [Int64]? = nil
     }
 
     func search(_ f: Filter) -> [Clip] {
@@ -279,6 +366,7 @@ final class ClipStore {
         }
         if let lang = f.language { sql += " AND lower(coalesce(c.language,'')) = ?"; args.append(lang.lowercased()) }
         if f.pinnedOnly { sql += " AND c.pinned = 1" }
+        if let ids = f.ids { sql += " AND c.id IN (" + (ids.isEmpty ? "-1" : ids.map(String.init).joined(separator: ",")) + ")" }
         // Rank: text relevance first, then recency (a match from today beats a same-score one from last month).
         sql += f.fts == nil ? " ORDER BY c.pinned DESC, c.created DESC" : " ORDER BY r + (julianday('now') - julianday(c.created, 'unixepoch')) * 0.02 ASC"
         sql += " LIMIT \(f.limit)"
@@ -295,7 +383,7 @@ final class ClipStore {
 
     /// Items without AI tags yet (newest first), for background tagging.
     func untagged(limit: Int) -> [Clip] {
-        query("SELECT \(Self.columns) FROM clips WHERE tags IS NULL AND sensitive = 0 AND kind IN ('text','code','json','link','image') ORDER BY created DESC LIMIT ?", [limit])
+        query("SELECT \(Self.columns) FROM clips WHERE tags IS NULL AND kind IN ('text','code','json','link','image','email','path') ORDER BY created DESC LIMIT ?", [limit])
     }
 
     // MARK: Images

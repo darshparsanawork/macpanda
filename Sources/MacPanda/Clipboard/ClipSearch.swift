@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 /// Turns what you type into a clipboard search.
 ///
@@ -48,6 +48,22 @@ enum ClipSearch {
         "on", "at", "ago", "some", "about", "with", "was", "were", "earlier", "before", "thing", "stuff", "find", "show", "get", "of",
         "for", "to", "it", "is", "and", "or", "had", "have", "where", "what", "when", "did", "something", "one", "those", "these",
         "recent", "recently", "last", "past", "previous", "like", "please", "us", "you", "your", "there", "back", "around",
+    ]
+
+    /// Everyday concepts → words that appear in such items (or that copy-time facts add).
+    /// Kept small and precise: each query word matches itself OR these.
+    static let concepts: [String: [String]] = [
+        "address": ["address", "street", "road", "flat", "apartment", "floor", "nagar", "lane", "avenue"],
+        "location": ["address", "street", "road"], "delivery": ["address", "ship"], "shipping": ["address", "ship"], "home": ["address"],
+        "office": ["address", "floor"], "bill": ["amount", "invoice", "total"], "cost": ["amount", "price", "total"],
+        "price": ["amount", "price"], "total": ["amount", "total"], "payment": ["amount", "paid", "invoice"], "money": ["amount"],
+        "otp": ["otp", "passcode"], "2fa": ["otp"], "verification": ["otp", "verification"], "pin": ["otp", "pin"],
+        "meeting": ["zoom", "meet", "teams", "webex", "calendly"], "call": ["zoom", "meet", "teams", "phone"],
+        "zoom": ["zoom"], "flight": ["flight", "pnr", "airline", "boarding"], "ticket": ["flight", "pnr", "booking", "ticket"],
+        "booking": ["booking", "pnr", "reservation", "flight"], "error": ["error", "exception", "traceback", "failed"],
+        "crash": ["error", "exception", "fatal"], "receipt": ["invoice", "receipt"], "invoice": ["invoice", "receipt"],
+        "wifi": ["wifi", "wi-fi", "ssid", "password"], "password": ["password"], "token": ["token", "key", "secret"],
+        "apikey": ["key", "token", "sk"], "phone": ["phone"], "mobile": ["phone"], "number": ["phone"],
     ]
 
     static let numberWords: [String: Int] = ["one": 1, "a": 1, "an": 1, "two": 2, "couple": 2, "three": 3, "few": 3, "four": 4, "five": 5,
@@ -150,10 +166,22 @@ enum ClipSearch {
         return p
     }
 
-    /// FTS5 MATCH expression: each word as a quoted prefix ("word"*), AND-ed (or OR-ed).
+    /// FTS5 MATCH expression: each word as a quoted prefix ("word"*), widened with its everyday
+    /// concept words ("delivery" → ("delivery"* OR "address"* OR "ship"*)), all AND-ed (or OR-ed).
     static func ftsExpression(_ words: [String], any: Bool) -> String? {
-        let terms = words.map { $0.replacingOccurrences(of: "\"", with: "") }.filter { !$0.isEmpty }.map { "\"\($0)\"*" }
-        return terms.isEmpty ? nil : terms.joined(separator: any ? " OR " : " ")
+        func q(_ w: String) -> String? {
+            let c = w.replacingOccurrences(of: "\"", with: "")
+            return c.isEmpty ? nil : "\"\(c)\"*"
+        }
+        let groups: [String] = words.compactMap { w in
+            guard let own = q(w) else { return nil }
+            // Concept words only count inside the item (body, title, labels), never the app's name
+            // ("code" must not match everything copied from VS Code, which is called "Code").
+            let extra = (concepts[w] ?? []).filter { $0 != w }.compactMap(q).map { "{body title tags}: " + $0 }
+            return extra.isEmpty ? own : "(" + ([own] + extra).joined(separator: " OR ") + ")"
+        }
+        // Explicit AND: FTS5 doesn't allow an implicit AND next to a parenthesised group.
+        return groups.isEmpty ? nil : groups.joined(separator: any ? " OR " : " AND ")
     }
 
     /// Merges what the on-device model understood into a rule-parsed query (rules win on conflicts).
@@ -171,7 +199,8 @@ enum ClipSearch {
         if m.filter.from == nil, let from = u.daysAgoFrom {
             let start = calendar.startOfDay(for: now)
             m.filter.from = calendar.date(byAdding: .day, value: -(from + 1), to: start)
-            if let to = u.daysAgoTo { m.filter.to = calendar.date(byAdding: .day, value: -(max(0, to - 1)) + 1, to: start) }
+            // days_ago_to is the newest day included: the window ends at the end of that day.
+            if let to = u.daysAgoTo { m.filter.to = calendar.date(byAdding: .day, value: -max(0, to) + 1, to: start) }
             m.understood.append(from == 0 ? "today" : "\(from) day\(from == 1 ? "" : "s") ago")
         }
         let extra = u.keywords.filter { !m.words.contains($0) && !stopWords.contains($0) }
@@ -189,10 +218,18 @@ enum ClipSearch {
         var clips: [Clip]
         var understood: [String]
         var usedAI = false
-        var usedMeaning = false
+        /// Items with only some of the words, when none has them all (shown under "Close matches").
+        var related: [Clip] = []
+        /// The single best item (and the value to paste from it), when one stands out.
+        var answer: ClipAI.Answer?
+        /// Spelling the search was corrected to, if it was ("pyhton" → "python").
+        var corrected: String?
     }
 
-    /// Instant search (rules + full text). Falls back to OR-matching, then to meaning.
+    private static let codeRequest = try! NSRegularExpression(pattern: #"(?i)\b(otp|code|passcode|verification|2fa)\b"#)
+
+    /// Instant search (rules + full text), with fallbacks so a reasonable query never comes back empty:
+    /// whole words → any language → substrings → spelling fixed → any word → meaning.
     @MainActor
     static func run(_ query: String) -> Outcome {
         let store = ClipStore.shared
@@ -200,25 +237,51 @@ enum ClipSearch {
         guard !trimmed.isEmpty else { return Outcome(clips: store.recent(limit: 300), understood: []) }
         let p = parse(trimmed, knownApps: store.knownApps())
         var clips = store.search(p.filter)
+        var corrected: String?
         if clips.isEmpty, p.filter.language != nil {
             // The language guess on a short snippet can be wrong: fall back to all code.
             var f = p.filter; f.language = nil
             clips = store.search(f)
         }
-        if clips.isEmpty, p.words.count > 1 {
-            var f = p.filter; f.fts = ftsExpression(p.words, any: true)
-            clips = store.search(f)
-        }
-        var out = Outcome(clips: clips, understood: p.understood)
         if clips.isEmpty, !p.words.isEmpty {
-            var f = p.filter; f.fts = nil; f.limit = 600
-            out.clips = ClipAI.shared.similar(to: p.words.joined(separator: " "), among: store.search(f))
-            out.usedMeaning = !out.clips.isEmpty
+            // Inside words and numbers: "9876" in a phone number, "voice" in "invoice".
+            clips = store.searchSubstrings(p.words, filter: p.filter)
+        }
+        if clips.isEmpty, !p.words.isEmpty {
+            let fixed = p.words.map { spellingFix($0) ?? $0 }
+            if fixed != p.words {
+                var f = p.filter; f.fts = ftsExpression(fixed, any: false)
+                clips = store.search(f)
+                if !clips.isEmpty { corrected = fixed.joined(separator: " ") }
+            }
+        }
+        var out = Outcome(clips: clips, understood: p.understood, corrected: corrected)
+        if clips.isEmpty, p.words.count > 1 {
+            // No item has every word: show items with some of them, clearly labelled as close matches.
+            var f = p.filter; f.fts = ftsExpression(p.words, any: true)
+            out.related = store.search(f)
+        }
+        if let c = corrected { out.understood.insert("“\(c)”", at: 0) }
+        // "otp", "the code from the bank": the newest one-time code, instantly.
+        if codeRequest.firstMatch(in: trimmed, range: NSRange(trimmed.startIndex..., in: trimmed)) != nil,
+           let c = (clips + store.recent(limit: 60)).first(where: { $0.code != nil }) {
+            out.answer = ClipAI.Answer(clipID: c.id, value: c.code)
+            if !out.clips.contains(where: { $0.id == c.id }) { out.clips.insert(c, at: 0) }
         }
         return out
     }
 
-    /// The same search refined by the on-device model (call after the user pauses typing).
+    /// A likely spelling for a word that matches nothing (system dictionary, English).
+    @MainActor
+    static func spellingFix(_ w: String) -> String? {
+        guard w.count >= 4, w.allSatisfy(\.isLetter) else { return nil }
+        let r = NSSpellChecker.shared.correction(forWordRange: NSRange(location: 0, length: (w as NSString).length), in: w,
+                                                 language: "en", inSpellDocumentWithTag: 0)
+        return r.map { $0.lowercased() }.flatMap { $0 == w ? nil : $0 }
+    }
+
+    /// The same search refined by the on-device model (call after the user pauses typing),
+    /// then the model's pick of the single best item.
     @MainActor
     static func runWithAI(_ query: String) async -> Outcome? {
         let trimmed = query.trimmingCharacters(in: .whitespaces)
@@ -227,10 +290,18 @@ enum ClipSearch {
         let apps = store.knownApps()
         let m = merge(parse(trimmed, knownApps: apps), u, knownApps: apps)
         var clips = store.search(m.filter)
-        if clips.isEmpty, m.filter.fts != nil {
-            var f = m.filter; f.fts = nil; f.limit = 600
-            clips = ClipAI.shared.similar(to: (m.words + u.keywords).joined(separator: " "), among: store.search(f))
+        if clips.isEmpty, !(m.words + u.keywords).isEmpty {
+            clips = store.searchSubstrings(m.words, filter: m.filter)
         }
-        return Outcome(clips: clips, understood: m.understood, usedAI: true)
+        var out = Outcome(clips: clips, understood: m.understood, usedAI: true)
+        // Candidates for the model's pick: what the AI search found, else what the instant search found.
+        let instant = clips.isEmpty ? run(trimmed) : nil
+        let pool = Array((instant.map { $0.clips + $0.related } ?? clips).prefix(8))
+        out.answer = await ClipAI.shared.answer(trimmed, candidates: pool)
+        if let a = out.answer, !out.clips.contains(where: { $0.id == a.clipID }), let c = store.clip(a.clipID) {
+            out.clips.insert(c, at: 0)
+            out.related.removeAll { $0.id == a.clipID }
+        }
+        return out
     }
 }

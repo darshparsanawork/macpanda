@@ -1,6 +1,5 @@
 import AppKit
 import ImageIO
-import NaturalLanguage
 #if canImport(FoundationModels)
 import FoundationModels
 #endif
@@ -13,7 +12,9 @@ import FoundationModels
 /// - **Background labels**: a few search keywords per item ("invoice, address, api"), made when the
 ///   Mac is idle-ish, so a search for "invoice" finds a copied block that never says "invoice".
 /// - **Text in images**: copied images are read with Vision (OCR) so you can search for words in them.
-/// - **Similarity fallback**: when nothing matches by words, Apple's sentence embeddings rank by meaning.
+/// - **Best match**: for a request like "the otp from my bank" or "my wifi password", the model picks the
+///   right item among the top candidates and, if asked for a value inside it, extracts that value
+///   (checked to really appear in the item, so nothing is ever made up).
 ///
 /// Every part degrades gracefully: without Apple Intelligence, search uses rules + full-text + embeddings.
 @MainActor
@@ -49,6 +50,15 @@ final class ClipAI {
         return "Needs macOS 26 with Apple Intelligence. Using rules and full-text search."
     }
 
+    /// Loads the on-device model ahead of the first search (called when the panel opens), so the
+    /// first answer takes ~1 s instead of ~3 s. Cheap if it's already loaded.
+    nonisolated func prewarm() {
+        #if canImport(FoundationModels)
+        guard Prefs.clipboardAI, modelAvailable else { return }
+        if #available(macOS 26.0, *) { LanguageModelSession(instructions: "Clipboard search").prewarm() }
+        #endif
+    }
+
     // MARK: Query understanding
 
     struct Understanding: Equatable {
@@ -77,7 +87,7 @@ final class ClipAI {
             """
             do {
                 let session = LanguageModelSession(instructions: instructions)
-                let r = try await session.respond(to: query)
+                let r = try await session.respond(to: query, options: GenerationOptions(sampling: .greedy, maximumResponseTokens: 160))
                 return Self.parse(r.content)
             } catch {
                 Log.event("clip AI understand failed: \(error.localizedDescription)")
@@ -124,13 +134,17 @@ final class ClipAI {
         Task { @MainActor in
             await self.enrich(id)
             self.working = false
-            try? await Task.sleep(nanoseconds: 400_000_000)   // spread work out
+            try? await Task.sleep(nanoseconds: self.modelAvailable && Prefs.clipboardAI ? 400_000_000 : 30_000_000)   // spread work out
             self.pump()
         }
     }
 
     private func enrich(_ id: Int64) async {
-        guard let clip = ClipStore.shared.clip(id), !clip.sensitive else { return }
+        guard let clip = ClipStore.shared.clip(id) else { return }
+        if clip.sensitive {   // passwords: searchable by words, but never sent to the model or embedded
+            ClipStore.shared.setTags(id, "")
+            return
+        }
         var text = clip.text
         if clip.kind == .image, text.isEmpty, let f = clip.imageFile,
            let src = CGImageSourceCreateWithURL(ClipStore.imageURL(f) as CFURL, nil),
@@ -142,8 +156,8 @@ final class ClipAI {
                 Log.event("clip \(id): read \(text.count) characters from image")
             }
         }
-        var tags = ""
-        if Prefs.clipboardAI, modelAvailable, !ProcessInfo.processInfo.isLowPowerModeEnabled, text.count >= 24,
+        var tags = clip.tags ?? ""
+        if clip.tags == nil, Prefs.clipboardAI, modelAvailable, !ProcessInfo.processInfo.isLowPowerModeEnabled, text.count >= 24,
            let t = await keywords(for: text, kind: clip.kind, app: clip.appName) {
             tags = t
         }
@@ -159,7 +173,7 @@ final class ClipAI {
             """
             do {
                 let session = LanguageModelSession(instructions: "Give 3 to 6 lowercase search keywords for this clipboard item: what it is, its topic and purpose (e.g. invoice, address, sql query, error log, otp, meeting link). Reply with the words separated by commas, nothing else.")
-                let r = try await session.respond(to: prompt)
+                let r = try await session.respond(to: prompt, options: GenerationOptions(sampling: .greedy, maximumResponseTokens: 60))
                 let words = r.content.lowercased().components(separatedBy: CharacterSet(charactersIn: ",\n"))
                     .map { $0.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)) }
                     .filter { !$0.isEmpty && $0.count < 30 }
@@ -170,24 +184,68 @@ final class ClipAI {
         return nil
     }
 
-    // MARK: Meaning-based fallback
+    // MARK: Best match
 
-    private lazy var embedding = NLEmbedding.sentenceEmbedding(for: .english)
+    struct Answer: Equatable {
+        var clipID: Int64
+        /// The exact value to paste (a code, number, address line…), verified to appear in the item.
+        var value: String?
+    }
 
-    /// Ranks recent items by meaning when no words match. Cheap: ~0.1 ms per item.
-    func similar(to query: String, among clips: [Clip], limit: Int = 20) -> [Clip] {
-        guard let e = embedding, let q = e.vector(for: query.lowercased()) else { return [] }
-        func cos(_ a: [Double], _ b: [Double]) -> Double {
-            var d = 0.0, na = 0.0, nb = 0.0
-            for i in 0..<min(a.count, b.count) { d += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i] }
-            return d / max(1e-9, sqrt(na) * sqrt(nb))
+    /// Picks the item that best answers the request among `candidates`, and extracts the value asked
+    /// for when the request is for something inside an item. Returns nil if unsure or unavailable.
+    nonisolated func answer(_ request: String, candidates: [Clip]) async -> Answer? {
+        guard !candidates.isEmpty else { return nil }
+        // One-time codes need no model: the newest code wins for "otp"/"code" requests.
+        let r = request.lowercased()
+        if r.range(of: #"\b(otp|code|passcode|verification|2fa|pin)\b"#, options: .regularExpression) != nil,
+           let c = candidates.first(where: { $0.code != nil }) {
+            return Answer(clipID: c.id, value: c.code)
         }
-        let scored: [(Clip, Double)] = clips.compactMap { c in
-            guard !c.sensitive else { return nil }
-            let s = [c.displayTitle, c.tags ?? "", String(c.text.prefix(300))].joined(separator: " ").lowercased()
-            guard let v = e.vector(for: s) else { return nil }
-            return (c, cos(q, v))
+        #if canImport(FoundationModels)
+        guard Prefs.clipboardAI, modelAvailable else { return nil }
+        if #available(macOS 26.0, *) {
+            let list = candidates.prefix(8).enumerated().map { i, c in
+                let body = c.kind == .image ? (c.text.isEmpty ? "(image)" : "image text: " + c.text) : c.text
+                let mins = Int(-c.created.timeIntervalSinceNow / 60)
+                let when = mins < 60 ? "\(mins) min ago" : mins < 1440 ? "\(mins / 60) h ago" : "\(mins / 1440) days ago"
+                let meta = [c.kind.label, c.appName.map { "from \($0)" }, when].compactMap { $0 }.joined(separator: ", ")
+                return "[\(i + 1)] (\(meta)) \(String(body.prefix(400)).replacingOccurrences(of: "\n", with: " ⏎ "))"
+            }.joined(separator: "\n")
+            let instructions = """
+            You pick the clipboard item that best matches what the person is looking for.
+            Reply with one JSON object and nothing else: {"item": number or null, "value": string or null}.
+            "item" is the number of the best item, or null if none fits.
+            "value": only if the request asks for a specific piece inside an item (a code, number, password, address,
+            email, link, name, amount, ID), copy that piece EXACTLY as it appears in the item; otherwise null.
+            Never invent text that is not in the item.
+            """
+            do {
+                let session = LanguageModelSession(instructions: instructions)
+                let reply = try await session.respond(to: "Request: \(request)\n\nItems:\n\(list)",
+                                                      options: GenerationOptions(sampling: .greedy, maximumResponseTokens: 120))
+                return Self.parseAnswer(reply.content, candidates: Array(candidates.prefix(8)))
+            } catch {
+                Log.event("clip AI answer failed: \(error.localizedDescription)")
+            }
         }
-        return scored.filter { $0.1 > 0.35 }.sorted { $0.1 > $1.1 }.prefix(limit).map(\.0)
+        #endif
+        return nil
+    }
+
+    /// Parses {"item": n, "value": "…"}; drops a value that isn't really in the item.
+    nonisolated static func parseAnswer(_ reply: String, candidates: [Clip]) -> Answer? {
+        guard let a = reply.firstIndex(of: "{"), let b = reply.lastIndex(of: "}"),
+              let o = try? JSONSerialization.jsonObject(with: Data(reply[a...b].utf8)) as? [String: Any] else { return nil }
+        let n = (o["item"] as? Int) ?? Int((o["item"] as? String) ?? "")
+        guard let n, n >= 1, n <= candidates.count else { return nil }
+        let c = candidates[n - 1]
+        var value = (o["value"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let v = value {
+            // Keep it only if it's really a piece of the item (and use the item's own spelling).
+            if !v.isEmpty, v.count < c.text.count, let r = c.text.range(of: v, options: [.caseInsensitive]) { value = String(c.text[r]) }
+            else { value = nil }
+        }
+        return Answer(clipID: c.id, value: value)
     }
 }

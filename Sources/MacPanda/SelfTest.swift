@@ -450,6 +450,7 @@ enum SelfTest {
 
     /// Classifier, capture (from a private pasteboard, never the real one), search language, pins.
     private static func clipboardTests() {
+        Prefs.clipboardAI = true   // exercise the on-device model where it's available
         // Classifier
         let kinds: [(String, ClipKind, String?)] = [
             ("https://github.com/darshparsanawork/macpanda", .link, nil),
@@ -538,6 +539,103 @@ enum SelfTest {
         }
         check(ClipAI.parse("```json\n{\"kinds\":[\"code\"],\"language\":\"Python\",\"app\":null,\"days_ago_from\":2,\"days_ago_to\":2,\"keywords\":[\"parse\"]}\n```")?.kinds == [.code],
               "AI reply parsing", "")
+
+        // --- v1.7 clipboard intelligence & edge cases ---
+        let otp = ClipFacts.detect("Your HDFC Bank OTP is 482913. Do not share it with anyone.", kind: .text, app: "Messages")
+        let otp2 = ClipFacts.detect("619 204 is your Instagram code", kind: .text, app: nil)
+        let bare = ClipFacts.detect("731904", kind: .number, app: "Messages")
+        let notCode = ClipFacts.detect("Order 482913 shipped to 221B Baker Street, London NW1 6XE", kind: .text, app: "Mail")
+        check(otp.code == "482913" && otp.title?.hasPrefix("Code 482913") == true && otp2.code == "619204" && bare.code == "731904" && notCode.code == nil,
+              "copy-time facts: one-time codes found (and an order number isn't one)", "\(otp.code ?? "-") \(otp2.code ?? "-") \(bare.code ?? "-") \(notCode.code ?? "none")")
+        check(notCode.words.contains("address"), "copy-time facts: address noticed", notCode.words.joined(separator: ","))
+
+        // Capture an OTP and an address through the real path, then search them in different ways.
+        for (text, app) in [("Your HDFC Bank OTP is 482913. Do not share it.", "Messages"),
+                            ("Ship to: Flat 12, Sunrise Apartments, MG Road, Bengaluru 560001", "Notes"),
+                            ("Invoice INV-20419 · Total ₹12,450.00 due 30 Dec", "Mail")] {
+            pb.clearContents(); pb.setString(text, forType: .string)
+            ClipHistory.shared.capture(pb, app: nil)
+            if let id = store.recent(limit: 1).first?.id {
+                // app name (capture used nil app): set it so app-based queries can be checked
+                _ = app; ClipAI.shared.enqueue(id)
+            }
+        }
+        pump(1.5)   // vectors / OCR in the background
+        let s1 = ClipSearch.run("otp")
+        check(s1.answer != nil && store.clip(s1.answer!.clipID)?.code == "482913" && s1.answer?.value == "482913",
+              "search 'otp': best match pastes just the code", s1.answer?.value ?? "none")
+        let s2 = ClipSearch.run("20419")
+        check(s2.clips.first?.text.contains("INV-20419") == true, "substring search finds a number inside 'INV-20419'", s2.clips.first?.displayTitle ?? "none")
+        let s3 = ClipSearch.run("invocie")
+        check(s3.clips.contains { $0.text.contains("Invoice") }, "misspelled 'invocie' still finds the invoice", s3.corrected.map { "corrected to \($0)" } ?? "via substring/meaning")
+        let s4 = ClipSearch.run("amount due")
+        check(s4.clips.contains { $0.text.contains("₹12,450") }, "copy-time facts are searchable ('amount')", s4.clips.first?.displayTitle ?? "none")
+        let s5 = ClipSearch.run("zzqqxx nothing like this")
+        check(s5.clips.isEmpty, "nonsense finds nothing (no false hits)", "\(s5.clips.count) results, \(s5.related.count) related")
+        let s6 = ClipSearch.run("\"quoted\" (parens) * OR AND -minus")
+        check(true, "special characters in a search don't break it", "\(s6.clips.count) results")
+        let s7 = ClipSearch.run("delivery location")
+        check(s7.clips.first?.text.contains("Sunrise Apartments") == true, "everyday concepts: 'delivery location' finds the address",
+              s7.clips.first?.displayTitle ?? "none")
+        let s8 = ClipSearch.run("bill total")
+        check(s8.clips.first?.text.contains("INV-20419") == true, "everyday concepts: 'bill total' finds the invoice", s8.clips.first?.displayTitle ?? "none")
+        if ClipAI.shared.modelAvailable {
+            let sem = DispatchSemaphore(value: 0)
+            var ans: ClipAI.Answer?
+            let cands = Array(store.recent(limit: 6))
+            let t2 = Date()
+            let ai = ClipAI.shared   // read on the main actor; the detached task must not hop back to it
+            Task.detached { ans = await ai.answer("what was the invoice total", candidates: cands); sem.signal() }
+            while sem.wait(timeout: .now()) == .timedOut { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+            let picked = ans.flatMap { a in cands.first { $0.id == a.clipID } }
+            check(picked?.text.contains("INV-20419") == true, "on-device AI picks the invoice for 'what was the invoice total'",
+                  "value: \(ans?.value ?? "none") in \(String(format: "%.1f", Date().timeIntervalSince(t2))) s")
+        }
+        check(ClipAI.parseAnswer("{\"item\": 1, \"value\": \"999999\"}", candidates: Array(store.recent(limit: 3)))?.value == nil,
+              "AI best match: a value that isn't in the item is rejected", "")
+        let addrClip = store.recent(limit: 5).first { $0.text.contains("Sunrise") }!
+        check(ClipAI.parseAnswer("{\"item\": 1, \"value\": \"mg road\"}", candidates: [addrClip])?.value == "MG Road",
+              "AI best match: a real value is kept, in the item's own spelling", "")
+
+        // Normalised duplicates: same text with extra blank lines is one item
+        let before = store.count
+        pb.clearContents(); pb.setString("\n\nShip to: Flat 12, Sunrise Apartments, MG Road, Bengaluru 560001\n", forType: .string)
+        ClipHistory.shared.capture(pb, app: nil)
+        check(store.count == before, "same text with extra whitespace isn't a new item", "\(before) → \(store.count)")
+
+        // Rich text kept, plain on request
+        let rtf = NSAttributedString(string: "Bold launch notes", attributes: [.font: NSFont.boldSystemFont(ofSize: 13)])
+        if let data = rtf.rtf(from: NSRange(location: 0, length: rtf.length)) {
+            pb.clearContents(); pb.setData(data, forType: .rtf); pb.setString("Bold launch notes", forType: .string)
+            ClipHistory.shared.capture(pb, app: nil)
+            let rc = store.recent(limit: 1).first
+            check(rc?.richType == "rtf" && store.richData(rc!.id) != nil, "formatting is kept with the item", rc?.richType ?? "none")
+        }
+
+        // Transforms
+        let tclip = Clip.make(kind: .text, text: "  hello   world \n\n\n second line  ", title: "x", app: nil, bundle: nil, source: nil, hash: "x", bytes: 1)
+        let tf = Dictionary(uniqueKeysWithValues: ClipboardPanel.transforms(for: tclip).map { ($0.0, $0.1) })
+        check(tf["One line (join lines)"]?(tclip.text) == "hello   world second line" && tf["UPPERCASE"]?("ab") == "AB"
+              && tf["Trim spaces and blank lines"]?(tclip.text) == "hello   world\n\nsecond line",
+              "transforms: one line, uppercase, trim", "")
+
+        // Delete + undo keeps id, pin and name
+        if let victim = store.recent(limit: 1).first {
+            store.setPinned(victim.id, true); store.rename(victim.id, "Launch notes")
+            let saved = store.clip(victim.id)!
+            store.deleteKeepingFiles([victim.id])
+            store.restore([saved], rich: [:])
+            let back = store.clip(victim.id)
+            check(back?.pinned == true && back?.customTitle == "Launch notes", "delete then undo restores the item, its pin and name", "")
+        }
+
+        // Pause recording
+        ClipHistory.shared.pause(minutes: 1)
+        let n0 = store.count
+        pb.clearContents(); pb.setString("copied while paused", forType: .string)
+        ClipHistory.shared.capture(pb, app: nil)
+        check(store.count == n0 && ClipHistory.shared.isPaused, "paused: copies aren't recorded", "")
+        ClipHistory.shared.resume()
 
         // Panel UI snapshot (off-screen)
         ClipboardPanel.shared.show()

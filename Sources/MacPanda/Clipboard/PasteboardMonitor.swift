@@ -96,6 +96,15 @@ final class PasteboardMonitor {
         markOwn()
     }
 
+    /// Text with its formatting (RTF or HTML) plus the plain version, so apps that take formatting get it.
+    func write(string: String, rich: Data, type: NSPasteboard.PasteboardType) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setData(rich, forType: type)
+        pb.setString(string, forType: .string)
+        markOwn()
+    }
+
     func write(data: Data, type: NSPasteboard.PasteboardType) {
         let pb = NSPasteboard.general
         pb.clearContents()

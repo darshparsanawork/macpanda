@@ -1,4 +1,5 @@
 import AppKit
+import Carbon
 import ApplicationServices
 import CryptoKit
 import ImageIO
@@ -23,11 +24,43 @@ final class ClipHistory {
 
     var isEnabled: Bool { Modules.isEnabled(.clipboard) }
 
+    // MARK: Pause (e.g. while screen sharing)
+
+    static let pauseDidChange = Notification.Name("MacPandaClipPause")
+    private var resumeTask: Task<Void, Never>?
+
+    var pausedUntil: Date? {
+        let t = UserDefaults.standard.double(forKey: "clipboardPausedUntil")
+        return t > Date().timeIntervalSince1970 ? Date(timeIntervalSince1970: t) : nil
+    }
+    var isPaused: Bool { pausedUntil != nil }
+
+    /// Stops recording for `minutes` (nil = until resumed). Copies still work, they just aren't kept.
+    func pause(minutes: Int?) {
+        let until = minutes.map { Date().addingTimeInterval(Double($0) * 60) } ?? Date.distantFuture
+        UserDefaults.standard.set(until.timeIntervalSince1970, forKey: "clipboardPausedUntil")
+        resumeTask?.cancel()
+        if let minutes {
+            resumeTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: UInt64(minutes) * 60_000_000_000)
+                if !Task.isCancelled { self.resume() }
+            }
+        }
+        Log.event("clipboard history paused \(minutes.map { "for \($0) min" } ?? "until resumed")")
+        NotificationCenter.default.post(name: Self.pauseDidChange, object: nil)
+    }
+
+    func resume() {
+        UserDefaults.standard.removeObject(forKey: "clipboardPausedUntil")
+        resumeTask?.cancel()
+        NotificationCenter.default.post(name: Self.pauseDidChange, object: nil)
+    }
+
     // MARK: Capture
 
     /// Records the current clipboard content (called by `PasteboardMonitor` on each change).
     func capture(_ pb: NSPasteboard, app: NSRunningApplication?) {
-        guard isEnabled, !PasteboardMonitor.isTransient(pb) else { return }
+        guard isEnabled, !PasteboardMonitor.isTransient(pb), !isPaused else { return }
         let isPassword = PasteboardMonitor.isPassword(pb)
         if isPassword && !Prefs.clipboardSavePasswords { return }
         if let id = app?.bundleIdentifier, Prefs.clipboardExcludedApps.contains(id) { return }
@@ -57,9 +90,19 @@ final class ClipHistory {
         guard var text = string, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         if text.count > maxTextChars { text = String(text.prefix(maxTextChars)) }
         let c = ClipClassifier.classify(text)
+        // Same text with different surrounding spaces/newlines counts as the same copy.
         var clip = Clip.make(kind: c.kind, text: text, title: c.title, app: appName, bundle: bundle, source: sourceURL,
-                             hash: "t:" + sha(text), bytes: text.utf8.count)
+                             hash: "t:" + sha(text.trimmingCharacters(in: .whitespacesAndNewlines)), bytes: text.utf8.count)
         clip.language = c.language
+        let facts = ClipFacts.detect(text, kind: c.kind, app: appName)
+        if !facts.words.isEmpty { clip.facts = facts.words.joined(separator: " ") }
+        clip.code = facts.code
+        if let t = facts.title { clip.title = t }
+        // Keep formatting (bold, links, tables…) for prose copied from rich apps; code stays plain.
+        if c.kind == .text || c.kind == .link {
+            if let rtf = pb.data(forType: .rtf), rtf.count <= 2_000_000 { clip.richType = "rtf"; ClipStore.shared.pendingRich = rtf }
+            else if let html = pb.data(forType: .html), html.count <= 2_000_000 { clip.richType = "html"; ClipStore.shared.pendingRich = html }
+        }
         // Passwords and keys are kept like everything else; the flag only labels them (🔑) and,
         // if you turn on "Hide passwords on screen", masks them until you reveal one.
         clip.sensitive = isPassword || c.sensitive
@@ -100,6 +143,7 @@ final class ClipHistory {
     }
 
     private func insert(_ clip: Clip) {
+        defer { ClipStore.shared.pendingRich = nil }
         guard let id = ClipStore.shared.upsert(clip) else { return }
         capturesSincePrune += 1
         if capturesSincePrune >= 25 { pruneNow() }
@@ -117,10 +161,13 @@ final class ClipHistory {
     // MARK: Using an item
 
     /// Puts the item on the clipboard (Universal Clipboard then offers it to your iPhone/iPad too).
+    /// Text copied with formatting goes back with it unless `plainText`.
     func copy(_ clip: Clip, plainText: Bool = false) {
         switch clip.kind {
         case .image:
-            guard let f = clip.imageFile, let data = try? Data(contentsOf: ClipStore.imageURL(f)) else { return }
+            guard let f = clip.imageFile, let data = try? Data(contentsOf: ClipStore.imageURL(f)) else {
+                Toast.show("That image is no longer available", symbol: "exclamationmark.triangle", duration: 1.6); return
+            }
             PasteboardMonitor.shared.write(data: data, type: .png)
         case .file:
             let urls = clip.fileURLs.filter { FileManager.default.fileExists(atPath: $0.path) }
@@ -129,21 +176,45 @@ final class ClipHistory {
         case .link:
             PasteboardMonitor.shared.write(string: clip.text.trimmingCharacters(in: .whitespacesAndNewlines), asURL: !plainText)
         default:
-            PasteboardMonitor.shared.write(string: clip.text)
+            if !plainText, let type = clip.richType, let rich = ClipStore.shared.richData(clip.id) {
+                PasteboardMonitor.shared.write(string: clip.text, rich: rich, type: type == "rtf" ? .rtf : .html)
+            } else {
+                PasteboardMonitor.shared.write(string: clip.text)
+            }
         }
         ClipStore.shared.touch(clip.id)
     }
 
-    /// Copies the item and pastes it into the app that was in front, if "Paste directly" is on
-    /// and macOS has allowed MacPanda to send the ⌘V keystroke (Accessibility).
+    /// Copies the item and pastes it into the app that was in front.
     func paste(_ clip: Clip, into app: NSRunningApplication?, plainText: Bool = false) {
         copy(clip, plainText: plainText)
-        guard Prefs.clipboardPasteDirectly, AXIsProcessTrusted() else {
+        sendPaste(to: app)
+    }
+
+    /// Pastes arbitrary text (a value picked from an item, a transformed version, several items joined).
+    func paste(text: String, into app: NSRunningApplication?) {
+        PasteboardMonitor.shared.write(string: text)
+        sendPaste(to: app)
+    }
+
+    /// ⌘V into `app`, once it's really in front. Falls back to "Copied — press ⌘V" when MacPanda isn't
+    /// allowed to type (Accessibility), or when a password field has taken secure keyboard input.
+    private func sendPaste(to app: NSRunningApplication?) {
+        guard Prefs.clipboardPasteDirectly, AXIsProcessTrusted(), let app, !app.isTerminated else {
             Toast.show("Copied", symbol: "doc.on.clipboard", detail: "Press ⌘V to paste", duration: 1.4)
             return
         }
-        app?.activate()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+        app.activate()
+        Task { @MainActor in
+            // Wait (up to 0.6 s) for the app to come to the front; slow apps miss an early ⌘V.
+            for _ in 0..<30 where NSWorkspace.shared.frontmostApplication?.processIdentifier != app.processIdentifier {
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
+            try? await Task.sleep(nanoseconds: 40_000_000)
+            if IsSecureEventInputEnabled() {
+                Toast.show("Copied", symbol: "lock", detail: "A secure field is active: press ⌘V to paste", duration: 1.8)
+                return
+            }
             let src = CGEventSource(stateID: .combinedSessionState)
             let v: CGKeyCode = 9
             let down = CGEvent(keyboardEventSource: src, virtualKey: v, keyDown: true)
