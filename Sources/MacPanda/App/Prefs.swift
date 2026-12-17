@@ -122,6 +122,11 @@ enum Prefs {
         all[actionID] = q
         d.set(all, forKey: "fileQuality")
     }
+    /// Type instead of paste where a field refuses pasting (password fields, bank forms).
+    static var clipboardSmartTyping: Bool {
+        get { d.object(forKey: "clipboardSmartTyping") as? Bool ?? true }
+        set { d.set(newValue, forKey: "clipboardSmartTyping") }
+    }
     static var bgCrop: Bool {
         get { d.bool(forKey: "bgCrop") }
         set { d.set(newValue, forKey: "bgCrop") }

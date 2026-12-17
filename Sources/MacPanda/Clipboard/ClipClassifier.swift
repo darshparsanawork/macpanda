@@ -19,6 +19,7 @@ enum ClipClassifier {
 
         if single, let k = singleLineKind(s) { return Result(kind: k, language: nil, sensitive: sensitive, title: title) }
         if looksJSON(s) { return Result(kind: .json, language: "JSON", sensitive: sensitive, title: title) }
+        if MarkdownKit.looksLikeMarkdown(s) { return Result(kind: .markdown, language: "Markdown", sensitive: sensitive, title: title) }
         if let lang = codeLanguage(s) { return Result(kind: .code, language: lang, sensitive: sensitive, title: title) }
         return Result(kind: .text, language: nil, sensitive: sensitive, title: title)
     }

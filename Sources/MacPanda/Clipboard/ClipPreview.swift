@@ -129,6 +129,15 @@ final class ClipPreview: NSView {
                                                                                color: exists ? .secondaryLabelColor : .systemOrange)], spacing: 1)], spacing: 8))
             }
             if c.fileURLs.count > 8 { list.addArrangedSubview(Kit.label("+ \(c.fileURLs.count - 8) more", size: 11, color: .secondaryLabelColor)) }
+            if let body = c.markdown {
+                // A text/Markdown file: show what's inside (⌘T pastes it exactly, or formatted).
+                let snippet = Kit.label(String(body.prefix(1_500)) + (body.count > 1_500 ? "\n…" : ""), size: 11)
+                snippet.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+                snippet.maximumNumberOfLines = 22
+                snippet.lineBreakMode = .byTruncatingTail
+                snippet.textColor = .secondaryLabelColor
+                list.addArrangedSubview(snippet)
+            }
             fill(list, inset: 0, top: true)
         default:
             let tv = NSTextView()
@@ -136,7 +145,7 @@ final class ClipPreview: NSView {
             tv.isSelectable = true
             tv.drawsBackground = false
             tv.textContainerInset = NSSize(width: 0, height: 2)
-            let mono = [.code, .json, .path].contains(c.kind)
+            let mono = [.code, .json, .path, .markdown].contains(c.kind)
             // Short snippets read better large; long text and code stay compact.
             let short = c.text.count < 160 && !c.text.contains("\n")
             tv.font = mono ? .monospacedSystemFont(ofSize: short ? 15 : 12, weight: .regular)
@@ -207,6 +216,7 @@ final class ClipPreview: NSView {
         if let t = c.tags, !t.isEmpty { m.append("✨ " + t.replacingOccurrences(of: " ", with: ", ")) }
         if let f = c.facts, !f.isEmpty { m.append("noticed: " + f.replacingOccurrences(of: " ", with: ", ")) }
         if c.richType != nil { m.append("keeps formatting (⇧⏎ pastes plain)") }
+        if c.markdown != nil { m.append(c.kind == .file ? "⌘T pastes the text inside" : "⌘T: Markdown / plain / formatted") }
         meta.stringValue = m.joined(separator: "  ·  ")
 
         // Actions
@@ -215,6 +225,10 @@ final class ClipPreview: NSView {
         actions.addArrangedSubview(Kit.button(pasteTitle, symbol: direct ? "arrow.down.doc" : "doc.on.doc", prominent: true) { [weak self] in self?.onAction?(.paste) })
         if c.kind != .image && c.kind != .file {
             actions.addArrangedSubview(Kit.button("Edit", symbol: "pencil") { [weak self] in self?.onAction?(.edit) })
+        }
+        // Passwords, account numbers, codes: one click to type it where pasting is blocked.
+        if c.sensitive || c.kind == .number || c.code != nil || value != nil {
+            actions.addArrangedSubview(Kit.button("Type", symbol: "keyboard") { [weak self] in self?.onAction?(.type) })
         }
         actions.addArrangedSubview(Kit.button(c.pinned ? "Unpin" : "Pin", symbol: c.pinned ? "pin.slash" : "pin") { [weak self] in self?.onAction?(.pin) })
         switch c.kind {

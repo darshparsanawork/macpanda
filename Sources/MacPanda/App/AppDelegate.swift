@@ -20,7 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .fileTools: FileTools.shared.run(action)
         case .battery: Dashboard.show(.battery)
         case .linkCleaner: Dashboard.show(.linkCleaner)
-        case .clipboard: ClipboardPanel.shared.toggle()
+        case .clipboard: action == .typeClipboard ? ClipHistory.shared.typeClipboard() : ClipboardPanel.shared.toggle()
         case .aiUsage: Dashboard.show(.aiUsage)
         }
     }

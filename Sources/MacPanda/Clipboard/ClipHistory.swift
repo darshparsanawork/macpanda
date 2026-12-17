@@ -73,8 +73,15 @@ final class ClipHistory {
         if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
             let text = urls.map(\.path).joined(separator: "\n")
             let title = urls.count == 1 ? urls[0].lastPathComponent : "\(urls.count) files · \(urls[0].lastPathComponent)…"
-            insert(Clip.make(kind: .file, text: text, title: title, app: appName, bundle: bundle, source: sourceURL,
-                             hash: "f:" + sha(text), bytes: text.utf8.count))
+            var clip = Clip.make(kind: .file, text: text, title: title, app: appName, bundle: bundle, source: sourceURL,
+                                 hash: "f:" + sha(text), bytes: text.utf8.count)
+            // One Markdown/text file: keep what's inside, exactly, so you can search it and paste its text later.
+            if urls.count == 1, let body = Self.readTextFile(urls[0]) {
+                clip.markdown = body
+                clip.hash = "f:" + sha(text + "\u{0}" + body)
+                clip.language = Self.markdownExtensions.contains(urls[0].pathExtension.lowercased()) ? "Markdown" : nil
+            }
+            insert(clip)
             return
         }
 
@@ -89,6 +96,17 @@ final class ClipHistory {
 
         guard var text = string, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         if text.count > maxTextChars { text = String(text.prefix(maxTextChars)) }
+        // Web pages and chat apps draw list numbers and bullets themselves, so the plain text on the
+        // clipboard often lacks them. Rebuild them from the HTML/RTF copy, and keep a Markdown version.
+        let rtf = pb.data(forType: .rtf).flatMap { $0.count <= 2_000_000 ? $0 : nil }
+        let html = pb.data(forType: .html).flatMap { $0.count <= 2_000_000 ? $0 : nil }
+        let explicitMarkdown = types.contains(.init("net.daringfireball.markdown")) ? pb.string(forType: .init("net.daringfireball.markdown")) : nil
+        var structured: MarkdownKit.Converted?
+        if !isPassword {
+            if let h = html, let s = String(data: h, encoding: .utf8) ?? String(data: h, encoding: .isoLatin1) { structured = MarkdownKit.fromHTML(s) }
+            if structured?.hasStructure != true, let r = rtf, let conv = MarkdownKit.fromRTF(r) { structured = conv }
+        }
+        if let s = structured, s.hasLists, Self.sameWords(s.plain, text) { text = s.plain }
         let c = ClipClassifier.classify(text)
         // Same text with different surrounding spaces/newlines counts as the same copy.
         var clip = Clip.make(kind: c.kind, text: text, title: c.title, app: appName, bundle: bundle, source: sourceURL,
@@ -99,15 +117,47 @@ final class ClipHistory {
         clip.code = facts.code
         if let t = facts.title { clip.title = t }
         // Keep formatting (bold, links, tables…) for prose copied from rich apps; code stays plain.
-        if c.kind == .text || c.kind == .link {
-            if let rtf = pb.data(forType: .rtf), rtf.count <= 2_000_000 { clip.richType = "rtf"; ClipStore.shared.pendingRich = rtf }
-            else if let html = pb.data(forType: .html), html.count <= 2_000_000 { clip.richType = "html"; ClipStore.shared.pendingRich = html }
+        if c.kind == .text || c.kind == .link || c.kind == .markdown {
+            if let rtf { clip.richType = "rtf"; ClipStore.shared.pendingRich = rtf }
+            else if let html { clip.richType = "html"; ClipStore.shared.pendingRich = html }
         }
+        if let md = explicitMarkdown, !md.isEmpty { clip.markdown = md }
+        else if c.kind == .markdown { clip.markdown = text }
+        else if let s = structured, s.hasStructure, Self.sameWords(s.plain, text), s.markdown != text { clip.markdown = s.markdown }
         // Passwords and keys are kept like everything else; the flag only labels them (🔑) and,
         // if you turn on "Hide passwords on screen", masks them until you reveal one.
         clip.sensitive = isPassword || c.sensitive
         if isPassword && clip.kind == .text { clip.title = "Password" + (appName.map { " · \($0)" } ?? "") }
         insert(clip)
+    }
+
+    static let markdownExtensions: Set<String> = ["md", "markdown", "mdown", "mkd", "mdx"]
+    private static let textExtensions: Set<String> = markdownExtensions.union(["txt", "text", "rst", "org", "csv", "tsv", "json", "yaml", "yml", "toml", "log"])
+
+    /// Contents of a small text/Markdown file (≤1 MB, valid UTF-8), else nil.
+    static func readTextFile(_ url: URL) -> String? {
+        guard textExtensions.contains(url.pathExtension.lowercased()),
+              let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size > 0, size <= 1_000_000,
+              let data = try? Data(contentsOf: url), let s = String(data: data, encoding: .utf8) else { return nil }
+        return s
+    }
+
+    /// The rebuilt text must say the same thing as what the app put on the clipboard (only
+    /// list markers and spacing may differ); otherwise the app's own text is kept.
+    static func sameWords(_ a: String, _ b: String) -> Bool {
+        func words(_ s: String) -> [Substring] {
+            s.lowercased().split { !$0.isLetter && !$0.isNumber }
+        }
+        let wa = words(a), wb = words(b)
+        guard !wb.isEmpty else { return false }
+        // Allow added list numbers: every word of the original appears in order in the rebuilt text.
+        var i = wa.startIndex
+        for w in wb {
+            while i < wa.endIndex, wa[i] != w { i += 1 }
+            if i == wa.endIndex { return false }
+            i += 1
+        }
+        return wa.count - wb.count <= max(40, wb.count / 2)
     }
 
     private func captureImage(_ pb: NSPasteboard, app: String?, bundle: String?, source: String?) {
@@ -176,11 +226,14 @@ final class ClipHistory {
         case .link:
             PasteboardMonitor.shared.write(string: clip.text.trimmingCharacters(in: .whitespacesAndNewlines), asURL: !plainText)
         default:
+            var extras: [(NSPasteboard.PasteboardType, Data)] = []
             if !plainText, let type = clip.richType, let rich = ClipStore.shared.richData(clip.id) {
-                PasteboardMonitor.shared.write(string: clip.text, rich: rich, type: type == "rtf" ? .rtf : .html)
-            } else {
-                PasteboardMonitor.shared.write(string: clip.text)
+                extras.append((type == "rtf" ? .rtf : .html, rich))
             }
+            // Markdown you copied goes back as Markdown (editors that know the type keep it as such).
+            if !plainText, clip.kind == .markdown, let md = clip.markdown { extras.append((PasteboardMonitor.markdownType, Data(md.utf8))) }
+            if extras.isEmpty { PasteboardMonitor.shared.write(string: clip.text) }
+            else { PasteboardMonitor.shared.write(string: clip.text, extras: extras) }
         }
         ClipStore.shared.touch(clip.id)
     }
@@ -188,40 +241,104 @@ final class ClipHistory {
     /// Copies the item and pastes it into the app that was in front.
     func paste(_ clip: Clip, into app: NSRunningApplication?, plainText: Bool = false) {
         copy(clip, plainText: plainText)
-        sendPaste(to: app)
+        let typeable: Set<ClipKind> = [.text, .number, .phone, .email, .link, .code, .path, .color, .markdown]
+        sendPaste(to: app, fallbackText: typeable.contains(clip.kind) ? clip.text.trimmingCharacters(in: .whitespacesAndNewlines) : nil)
     }
 
     /// Pastes arbitrary text (a value picked from an item, a transformed version, several items joined).
     func paste(text: String, into app: NSRunningApplication?) {
         PasteboardMonitor.shared.write(string: text)
-        sendPaste(to: app)
+        sendPaste(to: app, fallbackText: text)
     }
 
-    /// ⌘V into `app`, once it's really in front. Falls back to "Copied — press ⌘V" when MacPanda isn't
-    /// allowed to type (Accessibility), or when a password field has taken secure keyboard input.
-    private func sendPaste(to app: NSRunningApplication?) {
+    /// Pastes one version of an item: plain text, optionally with HTML so it lands formatted.
+    func paste(plain: String, html: String?, into app: NSRunningApplication?) {
+        if let html { PasteboardMonitor.shared.write(string: plain, extras: [(.html, Data(html.utf8))]) }
+        else { PasteboardMonitor.shared.write(string: plain) }
+        sendPaste(to: app, fallbackText: html == nil ? plain : nil)
+    }
+
+    /// Types the text as key presses instead of pasting (⌥⏎ in the panel, or the "Type Clipboard" shortcut).
+    func type(_ text: String, into app: NSRunningApplication?) {
+        guard AXIsProcessTrusted() else { Permissions.requestAccessibility(); return }
+        if text.count > Typist.maxLength {
+            Toast.show("Too long to type", symbol: "keyboard", detail: "Up to \(Typist.maxLength) characters; this one was pasted instead.", duration: 2)
+            paste(text: text, into: app); return
+        }
+        Task { @MainActor in
+            if let app { app.activate(); await Self.waitUntilFront(app) }
+            await Typist.type(text)
+        }
+    }
+
+    /// "Type Clipboard" shortcut: types what's on the clipboard into the field you're in.
+    func typeClipboard() {
+        guard let s = NSPasteboard.general.string(forType: .string), !s.isEmpty else {
+            Toast.show("Nothing to type", symbol: "keyboard", detail: "Copy some text first", duration: 1.4); return
+        }
+        type(s, into: NSWorkspace.shared.frontmostApplication)
+    }
+
+    private static func waitUntilFront(_ app: NSRunningApplication) async {
+        for _ in 0..<30 where NSWorkspace.shared.frontmostApplication?.processIdentifier != app.processIdentifier {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        try? await Task.sleep(nanoseconds: 40_000_000)
+    }
+
+    /// ⌘V into `app`, once it's really in front. Then makes sure it worked:
+    /// - password fields get the text typed (many banks refuse pasted passwords);
+    /// - if the field didn't change after ⌘V (the page blocks pasting), the text is typed instead.
+    /// Without Accessibility permission it copies and asks you to press ⌘V.
+    private func sendPaste(to app: NSRunningApplication?, fallbackText: String?) {
         guard Prefs.clipboardPasteDirectly, AXIsProcessTrusted(), let app, !app.isTerminated else {
             Toast.show("Copied", symbol: "doc.on.clipboard", detail: "Press ⌘V to paste", duration: 1.4)
             return
         }
         app.activate()
         Task { @MainActor in
-            // Wait (up to 0.6 s) for the app to come to the front; slow apps miss an early ⌘V.
-            for _ in 0..<30 where NSWorkspace.shared.frontmostApplication?.processIdentifier != app.processIdentifier {
-                try? await Task.sleep(nanoseconds: 20_000_000)
-            }
-            try? await Task.sleep(nanoseconds: 40_000_000)
-            if IsSecureEventInputEnabled() {
-                Toast.show("Copied", symbol: "lock", detail: "A secure field is active: press ⌘V to paste", duration: 1.8)
+            await Self.waitUntilFront(app)
+            await Typist.waitForModifiersReleased()
+            let smart = Prefs.clipboardSmartTyping ? fallbackText.flatMap { t in
+                (!t.isEmpty && t.count <= 256 && !t.contains("\n")) ? t : nil
+            } : nil
+            let field = Typist.focusedField(in: app)
+            if let text = smart, let field, field.isSecure {
+                await Typist.type(text)
+                Log.event("typed into a password field (\(text.count) chars)")
                 return
             }
-            let src = CGEventSource(stateID: .combinedSessionState)
-            let v: CGKeyCode = 9
-            let down = CGEvent(keyboardEventSource: src, virtualKey: v, keyDown: true)
-            let up = CGEvent(keyboardEventSource: src, virtualKey: v, keyDown: false)
-            down?.flags = .maskCommand; up?.flags = .maskCommand
-            down?.post(tap: .cghidEventTap); up?.post(tap: .cghidEventTap)
+            let valueBefore = field.flatMap(Self.readableValue)
+            let lengthBefore = field?.length
+            Self.postCommandV()
+            guard let text = smart, let field, field.isText else { return }
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            // Blocked = the field is exactly as it was (readable value), or it was empty and still is.
+            let blocked: Bool
+            if let before = valueBefore, let after = Self.readableValue(field) { blocked = before == after && !before.hasSuffix(text) }
+            else if let before = lengthBefore, let after = field.length { blocked = before == 0 && after == 0 }
+            else { blocked = false }
+            if blocked {
+                await Typist.type(text)
+                Toast.show("Typed it for you", symbol: "keyboard", detail: "This field doesn't allow pasting", duration: 1.8)
+                Log.event("paste blocked in \(app.localizedName ?? "app"); typed \(text.count) chars instead")
+            }
         }
+    }
+
+    private static func readableValue(_ f: Typist.Field) -> String? {
+        guard !f.isSecure else { return nil }
+        var v: CFTypeRef?
+        return AXUIElementCopyAttributeValue(f.element, kAXValueAttribute as CFString, &v) == .success ? v as? String : nil
+    }
+
+    private static func postCommandV() {
+        let src = CGEventSource(stateID: .privateState)
+        let v = CGKeyCode(kVK_ANSI_V)
+        let down = CGEvent(keyboardEventSource: src, virtualKey: v, keyDown: true)
+        let up = CGEvent(keyboardEventSource: src, virtualKey: v, keyDown: false)
+        down?.flags = .maskCommand; up?.flags = .maskCommand
+        down?.post(tap: .cghidEventTap); up?.post(tap: .cghidEventTap)
     }
 }
 

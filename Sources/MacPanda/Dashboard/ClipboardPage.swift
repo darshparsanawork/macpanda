@@ -32,6 +32,11 @@ extension DashboardPages {
         right.append(RecorderButton(action: .clipboardHistory))
         keys.add(SettingRow("Open clipboard history", detail: "Works in any app, on the display you're using", symbol: "keyboard",
                             control: Kit.hstack(right, spacing: 8)))
+        var right2: [NSView] = []
+        if let p = AppDelegate.shared?.shortcutProblem(.typeClipboard) { right2.append(Kit.label("⚠︎ \(p)", size: 11, color: .systemOrange)) }
+        right2.append(RecorderButton(action: .typeClipboard))
+        keys.add(SettingRow("Type the clipboard", detail: "For fields that block pasting: types what you copied as key presses", symbol: "keyboard.badge.ellipsis",
+                            control: Kit.hstack(right2, spacing: 8)))
         views.append(keys)
 
         // Smart search
@@ -51,6 +56,10 @@ extension DashboardPages {
                              symbol: "arrow.down.doc",
                              control: Kit.hstack((trusted ? [] : [Kit.button("Allow…") { Permissions.requestAccessibility() }])
                                 + [Kit.toggle(Prefs.clipboardPasteDirectly) { Prefs.clipboardPasteDirectly = $0 }], spacing: 8)))
+        paste.add(SettingRow("Type where pasting is blocked", detail: "Password fields get the text typed, and if a page refuses ⌘V (many bank forms do), MacPanda types it instead. ⌥⏎ in the panel always types.",
+                             symbol: "keyboard", control: Kit.toggle(Prefs.clipboardSmartTyping) { Prefs.clipboardSmartTyping = $0 }))
+        paste.add(SettingRow("Lists, numbering and Markdown", detail: "Copied web text keeps its 1. 2. 3. and bullets even where only plain text can be pasted. ⌘T offers Markdown, plain, and formatted versions.",
+                             symbol: "list.number", control: Kit.label("On", size: 12, weight: .medium, color: .systemGreen)))
         views.append(paste)
 
         // iPhone

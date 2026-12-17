@@ -105,6 +105,17 @@ final class PasteboardMonitor {
         markOwn()
     }
 
+    /// Plain text plus other versions of it (HTML, RTF, Markdown), so each app takes the richest one it understands.
+    func write(string: String, extras: [(NSPasteboard.PasteboardType, Data)]) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        for (type, data) in extras { pb.setData(data, forType: type) }
+        pb.setString(string, forType: .string)
+        markOwn()
+    }
+
+    static let markdownType = NSPasteboard.PasteboardType("net.daringfireball.markdown")
+
     func write(data: Data, type: NSPasteboard.PasteboardType) {
         let pb = NSPasteboard.general
         pb.clearContents()

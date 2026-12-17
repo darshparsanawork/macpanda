@@ -134,7 +134,7 @@ final class MenuBarPanel: NSObject, NSPopoverDelegate {
         switch w {
         case .screenshot, .fileTools:
             let pins = Prefs.menuBarPins
-            let actions = w.module.actions.filter { pins.contains($0.rawValue) && $0 != .clipboardHistory }
+            let actions = w.module.actions.filter { pins.contains($0.rawValue) && $0.module != .clipboard }
             var out: [NSView] = []
             // 4 tiles sit 2 × 2 (wider); otherwise rows of 3.
             let perRow = actions.count == 4 || actions.count == 2 ? 2 : 3

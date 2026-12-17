@@ -16,7 +16,7 @@ final class ClipboardPanel: NSObject, NSWindowDelegate, NSTableViewDataSource, N
         var kinds: [ClipKind] {
             switch self {
             case .all, .pinned: []
-            case .text: [.text, .email, .phone, .number, .color, .path]
+            case .text: [.text, .markdown, .email, .phone, .number, .color, .path]
             case .links: [.link]
             case .code: [.code, .json]
             case .images: [.image]
@@ -495,7 +495,7 @@ final class ClipboardPanel: NSObject, NSWindowDelegate, NSTableViewDataSource, N
             footer.stringValue = "\(sel) selected  ·  ⏎ paste them together  ·  ⌘C copy together  ·  ⌘⌫ delete  ·  ⌘Z undo"
             return
         }
-        footer.stringValue = "\(n) item\(n == 1 ? "" : "s")  ·  \(paste)  ·  ⇧⏎ plain  ·  ⌘T transform  ·  ⌘E edit  ·  ⌘P pin  ·  ⇧↓ select more  ·  ⌘⌫ delete  ·  ⌘Z undo"
+        footer.stringValue = "\(n) item\(n == 1 ? "" : "s")  ·  \(paste)  ·  ⇧⏎ plain  ·  ⌥⏎ type it  ·  ⌘T formats  ·  ⌘E edit  ·  ⌘P pin  ·  ⇧↓ select more  ·  ⌘⌫ delete  ·  ⌘Z undo"
     }
 
     func updatePauseButton() {
@@ -589,8 +589,9 @@ final class ClipboardPanel: NSObject, NSWindowDelegate, NSTableViewDataSource, N
         case #selector(NSResponder.moveUp(_:)): move(-1); return true
         case #selector(NSResponder.moveDownAndModifySelection(_:)): move(1, extend: true); return true
         case #selector(NSResponder.moveUpAndModifySelection(_:)): move(-1, extend: true); return true
-        case #selector(NSResponder.insertNewline(_:)):
-            perform(NSEvent.modifierFlags.contains(.shift) ? .pastePlain : .paste); return true
+        case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.insertNewlineIgnoringFieldEditor(_:)):
+            let mods = NSEvent.modifierFlags
+            perform(mods.contains(.option) ? .type : mods.contains(.shift) ? .pastePlain : .paste); return true
         case #selector(NSResponder.cancelOperation(_:)):
             if !search.stringValue.isEmpty { search.stringValue = ""; reload() } else { close() }
             return true
@@ -643,7 +644,7 @@ final class ClipboardPanel: NSObject, NSWindowDelegate, NSTableViewDataSource, N
 
     // MARK: Actions
 
-    enum ItemAction { case paste, pastePlain, copy, pin, delete, rename, open, reveal, pinUp, pinDown, copyText, edit }
+    enum ItemAction { case paste, pastePlain, type, copy, pin, delete, rename, open, reveal, pinUp, pinDown, copyText, edit }
 
     private func perform(_ a: ItemAction) {
         let many = selectedClips
@@ -667,6 +668,18 @@ final class ClipboardPanel: NSObject, NSWindowDelegate, NSTableViewDataSource, N
             }
             close()
             ClipHistory.shared.paste(c, into: target, plainText: a == .pastePlain)
+        case .type:
+            // ⌥⏎: type it as key presses, for fields that refuse pasting.
+            let target = previousApp
+            let text: String
+            if many.count > 1 { text = many.map(\.text).joined(separator: "\n") }
+            else if let value = selectedAnswerValue { text = value }
+            else if c.kind == .file, let body = c.markdown { text = body }
+            else if c.kind == .image || c.kind == .file { NSSound.beep(); return }
+            else { text = c.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+            close()
+            many.forEach { ClipStore.shared.touch($0.id) }
+            ClipHistory.shared.type(text, into: target)
         case .copy:
             close()
             if many.count > 1 {
@@ -782,12 +795,58 @@ final class ClipboardPanel: NSObject, NSWindowDelegate, NSTableViewDataSource, N
         return t
     }
 
+    /// The versions of an item that keep (or drop) its structure: Markdown, numbered plain text,
+    /// formatted rich text, a copied file's contents. Each gives plain text and, optionally, HTML.
+    struct Format { let title: String; let plain: String; let html: String? }
+
+    static func formats(for c: Clip) -> [Format] {
+        guard let md = c.markdown, !md.isEmpty else { return [] }
+        if c.kind == .file {
+            let name = c.fileURLs.first?.lastPathComponent ?? "file"
+            var f = [Format(title: "The text inside \(name), exactly", plain: md, html: nil)]
+            if c.language == "Markdown" { f.append(Format(title: "The text inside, formatted (headings, lists, bold)", plain: MarkdownKit.stripMarkdown(md), html: MarkdownKit.toHTML(md))) }
+            return f
+        }
+        var f: [Format] = []
+        if c.kind == .markdown {
+            f.append(Format(title: "Formatted (Markdown turned into rich text)", plain: MarkdownKit.stripMarkdown(md), html: MarkdownKit.toHTML(md)))
+            f.append(Format(title: "Plain text, lists and numbering kept", plain: MarkdownKit.stripMarkdown(md), html: nil))
+        } else {
+            f.append(Format(title: "Markdown (lists, headings, bold, links)", plain: md, html: nil))
+            f.append(Format(title: "Plain text, lists and numbering kept", plain: c.text, html: nil))
+        }
+        return f
+    }
+
     private func transformMenu() {
         guard let c = selectedClip, table.selectedRowIndexes.count == 1 else { return }
         let items = Self.transforms(for: c)
-        guard !items.isEmpty else { NSSound.beep(); return }
+        let formats = Self.formats(for: c)
+        guard !items.isEmpty || !formats.isEmpty else { NSSound.beep(); return }
         let m = NSMenu(title: "Paste as")
-        m.addItem(NSMenuItem.sectionHeader(title: "Paste as"))
+        if !formats.isEmpty {
+            m.addItem(NSMenuItem.sectionHeader(title: "Keep the structure"))
+            for f in formats {
+                m.addItem(ClosureMenuItem(f.title) { [weak self] in
+                    guard let self else { return }
+                    let target = self.previousApp
+                    self.close()
+                    ClipStore.shared.touch(c.id)
+                    ClipHistory.shared.paste(plain: f.plain, html: f.html, into: target)
+                })
+            }
+        }
+        if c.kind != .image, c.kind != .file || c.markdown != nil {
+            let text = c.kind == .file ? (c.markdown ?? "") : (c.kind == .markdown ? c.text : c.text)
+            m.addItem(ClosureMenuItem("Type it (for fields that block pasting)  ⌥⏎") { [weak self] in
+                guard let self else { return }
+                let target = self.previousApp
+                self.close()
+                ClipStore.shared.touch(c.id)
+                ClipHistory.shared.type(text.trimmingCharacters(in: .whitespacesAndNewlines), into: target)
+            })
+        }
+        if !items.isEmpty { m.addItem(NSMenuItem.sectionHeader(title: "Paste as")) }
         for (title, f) in items {
             m.addItem(ClosureMenuItem(title) { [weak self] in
                 guard let self, let out = f(c.text), !out.isEmpty else { NSSound.beep(); return }
@@ -984,7 +1043,9 @@ final class ClipRowView: NSTableCellView {
         default: break
         }
         if c.sensitive { meta.append("password") }
-        if c.richType != nil { meta.append("formatted") }
+        if c.kind == .file, c.markdown != nil { meta.append("text kept") }
+        else if c.markdown != nil && c.kind != .markdown { meta.append("lists kept") }
+        else if c.richType != nil { meta.append("formatted") }
         if let code = c.code, c.customTitle == nil { meta.append("code \(code)") }
         subtitle.stringValue = meta.joined(separator: " · ")
         trailing.stringValue = quickIndex.map { "⌘\($0)" } ?? ""

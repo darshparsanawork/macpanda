@@ -629,6 +629,72 @@ enum SelfTest {
             check(back?.pinned == true && back?.customTitle == "Launch notes", "delete then undo restores the item, its pin and name", "")
         }
 
+        // v1.8: lists and numbering survive (web pages draw "1." and "•" themselves)
+        let promptHTML = """
+        <meta charset="utf-8"><h2>Task</h2><p>Write a <strong>short</strong> summary.</p><ol><li>Read the <a href="https://example.com/doc">doc</a></li>        <li>List the risks<ul><li>cost</li><li>time &amp; scope</li></ul></li><li>Use <code>bullet points</code></li></ol><p>Thanks!</p>
+        """
+        let promptPlain = "Task\nWrite a short summary.\nRead the doc\nList the risks\ncost\ntime & scope\nUse bullet points\nThanks!"
+        pb.clearContents(); pb.setString(promptHTML, forType: .html); pb.setString(promptPlain, forType: .string)
+        ClipHistory.shared.capture(pb, app: nil)
+        let pc = store.recent(limit: 1).first
+        let wantPlain = "Task\n\nWrite a short summary.\n\n1. Read the doc\n2. List the risks\n   ◦ cost\n   ◦ time & scope\n3. Use bullet points\n\nThanks!"
+        check(pc?.text == wantPlain, "copied web list keeps its 1. 2. 3. and nested bullets", pc.map { $0.text.debugDescription } ?? "none")
+        let wantMD = "## Task\n\nWrite a **short** summary.\n\n1. Read the [doc](https://example.com/doc)\n2. List the risks\n   - cost\n   - time & scope\n3. Use `bullet points`\n\nThanks!"
+        check(pc?.markdown == wantMD, "…and a Markdown version is kept (heading, bold, link, code, nesting)", pc?.markdown?.debugDescription ?? "none")
+        check(pc.map { ClipboardPanel.formats(for: $0).map(\.title) }?.contains("Markdown (lists, headings, bold, links)") == true,
+              "⌘T offers Markdown / numbered plain versions", "")
+        // ol start + Google Docs' <b style="font-weight:normal"> wrapper must not bold everything
+        let gd = MarkdownKit.fromHTML("<b style=\"font-weight:normal;\" id=\"docs-internal\"><ol start=\"4\"><li><span>four</span></li><li><span style=\"font-weight:700\">five</span></li></ol></b>")
+        check(gd?.plain == "4. four\n5. five" && gd?.markdown == "4. four\n5. **five**", "numbered list starting at 4; Google Docs bold", gd.map { "\($0.plain.debugDescription) | \($0.markdown.debugDescription)" } ?? "nil")
+        // Chat apps (ChatGPT, Claude, Gemini) wrap list items in <p> and indent their HTML
+        let chat = MarkdownKit.fromHTML("<div>\n  <p>Plan:</p>\n  <ol>\n    <li>\n      <p><strong>Set up</strong> the repo</p>\n    </li>\n    <li>\n      <p>Write tests</p>\n      <ul>\n        <li>unit</li>\n      </ul>\n    </li>\n  </ol>\n  <pre><code class=\"language-python\">x = 1\n</code></pre>\n</div>")
+        check(chat?.markdown == "Plan:\n\n1. **Set up** the repo\n2. Write tests\n   - unit\n\n```python\nx = 1\n```" && chat?.plain == "Plan:\n\n1. Set up the repo\n2. Write tests\n   ◦ unit\n\nx = 1",
+              "chat-app HTML (paragraphs in list items, code language)", chat.map { "\($0.plain.debugDescription) | \($0.markdown.debugDescription)" } ?? "nil")
+        // Tables become Markdown tables / tab-separated text
+        let tb = MarkdownKit.fromHTML("<table><tr><th>Item</th><th>Qty</th></tr><tr><td>Pen</td><td>2</td></tr></table>")
+        check(tb?.markdown == "| Item | Qty |\n| --- | --- |\n| Pen | 2 |" && tb?.plain == "Item\tQty\nPen\t2", "tables → Markdown table / tab-separated", tb?.markdown.debugDescription ?? "nil")
+        // A different plain text than the HTML says is never replaced
+        pb.clearContents(); pb.setString("<ol><li>alpha</li><li>beta</li></ol>", forType: .html); pb.setString("something else entirely", forType: .string)
+        ClipHistory.shared.capture(pb, app: nil)
+        check(store.recent(limit: 1).first?.text == "something else entirely", "rebuilt text is used only when it says the same thing", "")
+
+        // RTF lists (TextEdit, Notes, Pages)
+        let list = NSTextList(markerFormat: .decimal, options: 0)
+        let ps = NSMutableParagraphStyle(); ps.textLists = [list]
+        let rtfList = NSMutableAttributedString()
+        for (i, item) in ["First step", "Second step"].enumerated() {
+            rtfList.append(NSAttributedString(string: "\t\(list.marker(forItemNumber: i + 1))\t\(item)\n", attributes: [.paragraphStyle: ps, .font: NSFont.systemFont(ofSize: 13)]))
+        }
+        if let d = rtfList.rtf(from: NSRange(location: 0, length: rtfList.length)) {
+            let r = MarkdownKit.fromRTF(d)
+            check(r?.plain == "1. First step\n2. Second step" && r?.hasLists == true, "RTF numbered list keeps its numbers", r?.plain.debugDescription ?? "nil")
+        }
+
+        // Markdown you copy is recognised and can be pasted formatted
+        let mdText = "# Release notes\n\n- **Faster** search\n- [Docs](https://example.com)\n\n```swift\nprint(1)\n```"
+        check(ClipClassifier.classify(mdText).kind == .markdown, "Markdown text is recognised as Markdown", "\(ClipClassifier.classify(mdText).kind)")
+        check(ClipClassifier.classify("Hi team,\nsee you at 5.\nThanks").kind == .text && !MarkdownKit.looksLikeMarkdown("1. buy milk\n2. eggs"),
+              "ordinary text / a short list isn't called Markdown", "")
+        let mdHTML = MarkdownKit.toHTML(mdText)
+        check(mdHTML.contains("<h1>Release notes</h1>") && mdHTML.contains("<li><strong>Faster</strong> search</li>") && mdHTML.contains("<a href=\"https://example.com\">Docs</a>")
+              && mdHTML.contains("<pre><code>print(1)\n</code></pre>"), "Markdown → formatted (HTML) for pasting", "")
+        // Round trip: Markdown → HTML → Markdown keeps it
+        check(MarkdownKit.fromHTML(MarkdownKit.toHTML("1. one\n2. **two**\n   - sub"))?.markdown == "1. one\n2. **two**\n   - sub", "Markdown survives a round trip through HTML", MarkdownKit.fromHTML(MarkdownKit.toHTML("1. one\n2. **two**\n   - sub"))?.markdown.debugDescription ?? "")
+
+        // A .md file copied in Finder: its contents are kept and searchable
+        let mdURL = FileManager.default.temporaryDirectory.appendingPathComponent("macpanda-selftest-\(UUID().uuidString.prefix(6)).md")
+        try? "# Onboarding plan\n\n1. Laptop setup\n2. Zebracorn access\n".write(to: mdURL, atomically: true, encoding: .utf8)
+        pb.clearContents(); pb.writeObjects([mdURL as NSURL])
+        ClipHistory.shared.capture(pb, app: nil)
+        let fc = store.recent(limit: 1).first
+        check(fc?.kind == .file && fc?.markdown?.contains("2. Zebracorn access") == true && fc?.language == "Markdown", "copied .md file: contents kept exactly", "")
+        check(ClipSearch.run("zebracorn").clips.first?.id == fc?.id, "search finds a file by what's inside it", "")
+        check(fc.map { ClipboardPanel.formats(for: $0).count } == 2, "⌘T: paste the file's text exactly or formatted", "")
+        try? FileManager.default.removeItem(at: mdURL)
+
+        // Typing fallback: modifiers released check + sameWords
+        check(ClipHistory.sameWords("1. Read\n2. Write", "Read\nWrite") && !ClipHistory.sameWords("alpha beta", "gamma"), "rebuilt-text check", "")
+
         // Pause recording
         ClipHistory.shared.pause(minutes: 1)
         let n0 = store.count

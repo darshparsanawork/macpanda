@@ -25,6 +25,7 @@ enum ClipSearch {
         "link": [.link], "links": [.link], "url": [.link], "urls": [.link], "website": [.link], "site": [.link], "webpage": [.link], "page": [.link],
         "image": [.image], "images": [.image], "screenshot": [.image], "screenshots": [.image], "photo": [.image], "picture": [.image], "pic": [.image],
         "email": [.email], "emails": [.email], "phone": [.phone], "number": [.number, .phone], "color": [.color], "colour": [.color], "hex": [.color],
+        "markdown": [.markdown], "readme": [.markdown, .file],
         "file": [.file], "files": [.file], "folder": [.file, .path], "document": [.file], "pdf": [.file], "path": [.path],
     ]
 

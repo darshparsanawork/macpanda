@@ -2,7 +2,7 @@ import AppKit
 
 /// What a clipboard item is. Detected once when it's copied (see `ClipClassifier`).
 enum ClipKind: String, CaseIterable {
-    case text, code, link, email, phone, color, number, json, path, image, file
+    case text, code, link, email, phone, color, number, json, path, image, file, markdown
 
     var label: String {
         switch self {
@@ -17,12 +17,14 @@ enum ClipKind: String, CaseIterable {
         case .path: "Path"
         case .image: "Image"
         case .file: "File"
+        case .markdown: "Markdown"
         }
     }
 
     var symbol: String {
         switch self {
         case .text: "text.alignleft"
+        case .markdown: "text.badge.checkmark"
         case .code: "chevron.left.forwardslash.chevron.right"
         case .link: "link"
         case .email: "envelope"
@@ -46,6 +48,7 @@ enum ClipKind: String, CaseIterable {
         case .path, .file: .systemBrown
         case .image: .systemGreen
         case .text: .secondaryLabelColor
+        case .markdown: .systemIndigo
         }
     }
 }
@@ -84,6 +87,9 @@ struct Clip: Equatable, Identifiable {
     var code: String? = nil
     /// "rtf" or "html" when the copy carried formatting (kept and pasted back; ⇧⏎ pastes plain).
     var richType: String? = nil
+    /// The same content as Markdown (lists, headings, bold, links kept), for text copied with
+    /// formatting or Markdown you copied; for a text/Markdown file copied in Finder, its contents.
+    var markdown: String? = nil
 
     var displayTitle: String { customTitle?.isEmpty == false ? customTitle! : title }
 

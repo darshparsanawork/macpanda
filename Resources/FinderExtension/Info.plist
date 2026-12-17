@@ -9,7 +9,7 @@
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
     <key>CFBundleName</key>                 <string>MacPanda</string>
     <key>CFBundlePackageType</key>          <string>XPC!</string>
-    <key>CFBundleShortVersionString</key>   <string>1.7.0</string>
+    <key>CFBundleShortVersionString</key>   <string>1.8.0</string>
     <key>CFBundleVersion</key>              <string>1</string>
     <key>LSMinimumSystemVersion</key>       <string>14.0</string>
     <key>NSHumanReadableCopyright</key>     <string>MIT License</string>

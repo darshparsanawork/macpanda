@@ -52,26 +52,28 @@ final class ClipStore {
         CREATE VIRTUAL TABLE IF NOT EXISTS clips_fts USING fts5(body, title, tags, app, language, tokenize='unicode61 remove_diacritics 2');
         """)
         // v1.7 columns (added in place; existing rows keep working).
-        for col in ["facts TEXT", "otp TEXT", "rich BLOB", "rich_type TEXT"] { exec("ALTER TABLE clips ADD COLUMN \(col)", quiet: true) }
+        for col in ["facts TEXT", "otp TEXT", "rich BLOB", "rich_type TEXT", "markdown TEXT"] { exec("ALTER TABLE clips ADD COLUMN \(col)", quiet: true) }
         // Substring index (trigram): finds "9876" inside a phone number or "voice" inside "invoice".
         let hadTrigram = tableExists("clips_tri")
         exec("CREATE VIRTUAL TABLE IF NOT EXISTS clips_tri USING fts5(body, tokenize='trigram')")
         // Triggers keep both indexes in step (re-created so older databases pick up new columns).
         let ftsRow = "coalesce(new.custom_title, '') || ' ' || new.title, coalesce(new.tags, '') || ' ' || coalesce(new.facts, ''), coalesce(new.app, '') || ' ' || coalesce(new.source_url, ''), coalesce(new.language, '')"
-        let triRow = "substr(new.text, 1, 20000) || ' ' || coalesce(new.custom_title, '') || ' ' || new.title"
+        let triRow = "substr(new.text || CASE WHEN new.kind = 'file' THEN ' ' || coalesce(new.markdown, '') ELSE '' END, 1, 20000) || ' ' || coalesce(new.custom_title, '') || ' ' || new.title"
+        // A text or Markdown file copied in Finder is searchable by what's inside it.
+        let ftsBody = "substr(new.text || CASE WHEN new.kind = 'file' THEN ' ' || coalesce(new.markdown, '') ELSE '' END, 1, 50000)"
         exec("""
         DROP TRIGGER IF EXISTS clips_ai; DROP TRIGGER IF EXISTS clips_ad; DROP TRIGGER IF EXISTS clips_au;
         CREATE TRIGGER clips_ai AFTER INSERT ON clips BEGIN
-          INSERT INTO clips_fts(rowid, body, title, tags, app, language) VALUES (new.id, substr(new.text, 1, 50000), \(ftsRow));
+          INSERT INTO clips_fts(rowid, body, title, tags, app, language) VALUES (new.id, \(ftsBody), \(ftsRow));
           INSERT INTO clips_tri(rowid, body) VALUES (new.id, \(triRow));
         END;
         CREATE TRIGGER clips_ad AFTER DELETE ON clips BEGIN
           DELETE FROM clips_fts WHERE rowid = old.id;
           DELETE FROM clips_tri WHERE rowid = old.id;
         END;
-        CREATE TRIGGER clips_au AFTER UPDATE OF text, title, custom_title, tags, facts, app, source_url, language ON clips BEGIN
+        CREATE TRIGGER clips_au AFTER UPDATE OF text, title, custom_title, tags, facts, app, source_url, language, markdown ON clips BEGIN
           DELETE FROM clips_fts WHERE rowid = old.id;
-          INSERT INTO clips_fts(rowid, body, title, tags, app, language) VALUES (new.id, substr(new.text, 1, 50000), \(ftsRow));
+          INSERT INTO clips_fts(rowid, body, title, tags, app, language) VALUES (new.id, \(ftsBody), \(ftsRow));
           DELETE FROM clips_tri WHERE rowid = old.id;
           INSERT INTO clips_tri(rowid, body) VALUES (new.id, \(triRow));
         END;
@@ -130,7 +132,7 @@ final class ClipStore {
         }
     }
 
-    private static let columns = "id, kind, text, title, custom_title, app, bundle, source_url, created, first_copied, use_count, pinned, pin_order, sensitive, language, tags, image, img_w, img_h, bytes, hash, facts, otp, rich_type"
+    private static let columns = "id, kind, text, title, custom_title, app, bundle, source_url, created, first_copied, use_count, pinned, pin_order, sensitive, language, tags, image, img_w, img_h, bytes, hash, facts, otp, rich_type, markdown"
 
     private func row(_ st: Stmt) -> Clip {
         Clip(id: Int64(st.int(0)), kind: ClipKind(rawValue: st.str(1) ?? "text") ?? .text, text: st.str(2) ?? "",
@@ -138,7 +140,7 @@ final class ClipStore {
              created: Date(timeIntervalSince1970: st.dbl(8)), firstCopied: Date(timeIntervalSince1970: st.dbl(9)),
              useCount: st.int(10), pinned: st.int(11) != 0, pinOrder: st.dbl(12), sensitive: st.int(13) != 0,
              language: st.str(14), tags: st.str(15), imageFile: st.str(16), imageWidth: st.int(17), imageHeight: st.int(18),
-             bytes: st.int(19), hash: st.str(20) ?? "", facts: st.str(21), code: st.str(22), richType: st.str(23))
+             bytes: st.int(19), hash: st.str(20) ?? "", facts: st.str(21), code: st.str(22), richType: st.str(23), markdown: st.str(24))
     }
 
     private func query(_ sql: String, _ args: [Any?] = []) -> [Clip] {
@@ -157,19 +159,19 @@ final class ClipStore {
     @discardableResult
     func upsert(_ c: Clip) -> Int64? {
         let now = c.created.timeIntervalSince1970
-        if let st = Stmt(db, "UPDATE clips SET created = ?, use_count = use_count + 1, app = coalesce(?, app), bundle = coalesce(?, bundle), source_url = coalesce(?, source_url) WHERE hash = ?") {
-            st.bindAll([now, c.appName, c.appBundleID, c.sourceURL, c.hash])
+        if let st = Stmt(db, "UPDATE clips SET created = ?, use_count = use_count + 1, app = coalesce(?, app), bundle = coalesce(?, bundle), source_url = coalesce(?, source_url), markdown = coalesce(markdown, ?) WHERE hash = ?") {
+            st.bindAll([now, c.appName, c.appBundleID, c.sourceURL, c.markdown, c.hash])
             _ = st.run()
             if sqlite3_changes(db) > 0 {
                 notify()
                 return id(forHash: c.hash)
             }
         }
-        guard let st = Stmt(db, "INSERT INTO clips(kind, text, title, custom_title, app, bundle, source_url, created, first_copied, use_count, pinned, pin_order, sensitive, language, tags, image, img_w, img_h, bytes, hash, facts, otp, rich_type, rich) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)") else { return nil }
+        guard let st = Stmt(db, "INSERT INTO clips(kind, text, title, custom_title, app, bundle, source_url, created, first_copied, use_count, pinned, pin_order, sensitive, language, tags, image, img_w, img_h, bytes, hash, facts, otp, rich_type, markdown, rich) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)") else { return nil }
         st.bindAll([c.kind.rawValue, c.text, c.title, c.customTitle, c.appName, c.appBundleID, c.sourceURL, now,
                     c.firstCopied.timeIntervalSince1970, c.useCount, c.pinned, c.pinOrder,
                     c.sensitive, c.language, c.tags, c.imageFile, c.imageWidth, c.imageHeight, c.bytes, c.hash,
-                    c.facts, c.code, c.richType, pendingRich])
+                    c.facts, c.code, c.richType, c.markdown, pendingRich])
         pendingRich = nil
         guard st.run() else { return nil }
         notify()
@@ -273,11 +275,11 @@ final class ClipStore {
     func restore(_ clips: [Clip], rich: [Int64: Data]) {
         exec("BEGIN")
         for c in clips {
-            guard let st = Stmt(db, "INSERT OR IGNORE INTO clips(id, kind, text, title, custom_title, app, bundle, source_url, created, first_copied, use_count, pinned, pin_order, sensitive, language, tags, image, img_w, img_h, bytes, hash, facts, otp, rich_type, rich) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)") else { continue }
+            guard let st = Stmt(db, "INSERT OR IGNORE INTO clips(id, kind, text, title, custom_title, app, bundle, source_url, created, first_copied, use_count, pinned, pin_order, sensitive, language, tags, image, img_w, img_h, bytes, hash, facts, otp, rich_type, markdown, rich) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)") else { continue }
             st.bindAll([c.id, c.kind.rawValue, c.text, c.title, c.customTitle, c.appName, c.appBundleID, c.sourceURL,
                         c.created.timeIntervalSince1970, c.firstCopied.timeIntervalSince1970, c.useCount, c.pinned, c.pinOrder,
                         c.sensitive, c.language, c.tags, c.imageFile, c.imageWidth, c.imageHeight, c.bytes, c.hash,
-                        c.facts, c.code, c.richType, rich[c.id]])
+                        c.facts, c.code, c.richType, c.markdown, rich[c.id]])
             _ = st.run()
         }
         exec("COMMIT")

@@ -8,14 +8,14 @@ enum Action: String, CaseIterable, Identifiable {
     // File Tools
     case fileToolsForSelection, fileToolsWindow
     // Clipboard
-    case clipboardHistory
+    case clipboardHistory, typeClipboard
 
     var id: String { rawValue }
 
     var module: ModuleID {
         switch self {
         case .fileToolsForSelection, .fileToolsWindow: .fileTools
-        case .clipboardHistory: .clipboard
+        case .clipboardHistory, .typeClipboard: .clipboard
         default: .screenshot
         }
     }
@@ -31,6 +31,7 @@ enum Action: String, CaseIterable, Identifiable {
         case .fileToolsForSelection: "Convert / Split Finder Selection"
         case .fileToolsWindow: "Open File Tools"
         case .clipboardHistory: "Clipboard History"
+        case .typeClipboard: "Type Clipboard"
         }
     }
 
@@ -46,6 +47,7 @@ enum Action: String, CaseIterable, Identifiable {
         case .fileToolsForSelection: "From Finder"
         case .fileToolsWindow: "File Tools"
         case .clipboardHistory: "Clipboard"
+        case .typeClipboard: "Type It"
         }
     }
 
@@ -60,6 +62,7 @@ enum Action: String, CaseIterable, Identifiable {
         case .fileToolsForSelection: "Uses the files selected in Finder"
         case .fileToolsWindow: "Drop files to convert, split or zip"
         case .clipboardHistory: "Search everything you copied, pick, paste"
+        case .typeClipboard: "Types the clipboard as key presses, for fields that block pasting"
         }
     }
 
@@ -74,6 +77,7 @@ enum Action: String, CaseIterable, Identifiable {
         case .fileToolsForSelection: "folder.badge.gearshape"
         case .fileToolsWindow: "arrow.triangle.2.circlepath.doc.on.clipboard"
         case .clipboardHistory: "doc.on.clipboard"
+        case .typeClipboard: "keyboard"
         }
     }
 
@@ -86,6 +90,7 @@ enum Action: String, CaseIterable, Identifiable {
         case .colorPicker: return Shortcut(keyCode: UInt32(kVK_ANSI_1), modifiers: cmdShift, key: "1")
         case .repeatArea: return Shortcut(keyCode: UInt32(kVK_ANSI_5), modifiers: cmdShift, key: "5")
         case .clipboardHistory: return Shortcut(keyCode: UInt32(kVK_ANSI_V), modifiers: UInt32(cmdKey | optionKey), key: "V")
+        case .typeClipboard: return Shortcut(keyCode: UInt32(kVK_ANSI_V), modifiers: UInt32(cmdKey | optionKey | controlKey), key: "V")
         case .delayedArea, .fileToolsForSelection, .fileToolsWindow: return nil
         }
     }
